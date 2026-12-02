@@ -1,7 +1,11 @@
+from collections.abc import Buffer, Callable
+
 import numpy as np
 import pytest
 
 from genga_panel import color
+
+type Prediction = color.OgsovPrediction | color.OgsoxPrediction
 
 
 @pytest.mark.parametrize(
@@ -11,7 +15,11 @@ from genga_panel import color
         (color.ogsox_available, color.detect_ogsox, color.OgsoxPrediction),
     ],
 )
-def test_color_buffers(available, detect, prediction_type):
+def test_color_buffers(
+    available: Callable[[], bool],
+    detect: Callable[[Buffer], Prediction],
+    prediction_type: type[Prediction],
+) -> None:
     rgb = np.random.default_rng(0).integers(0, 256, (32, 35, 3), dtype=np.uint8)
     with pytest.raises(TypeError, match="uint8"):
         detect(rgb.astype(np.float32))
