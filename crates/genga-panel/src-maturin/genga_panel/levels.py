@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from typing import overload
+
 from ._frame import FilteredFrame, Frame
 from ._genga_panel import apply_levels
+from .gpu import GpuFrame
 from .peaks import PeakStats
 
 __all__ = ["apply"]
 
 
+@overload
 def apply(
     image: Frame,
     *,
@@ -19,7 +23,30 @@ def apply(
     auto_gamma: bool = False,
     stats: PeakStats | None = None,
     bit_depth: int | None = None,
-) -> FilteredFrame:
+) -> FilteredFrame: ...
+@overload
+def apply(
+    image: GpuFrame,
+    *,
+    black: float | None = None,
+    white: float | None = None,
+    gamma: float = 1.0,
+    peak_offset: int = 0,
+    auto_gamma: bool = False,
+    stats: PeakStats | None = None,
+    bit_depth: int | None = None,
+) -> GpuFrame: ...
+def apply(
+    image: Frame | GpuFrame,
+    *,
+    black: float | None = None,
+    white: float | None = None,
+    gamma: float = 1.0,
+    peak_offset: int = 0,
+    auto_gamma: bool = False,
+    stats: PeakStats | None = None,
+    bit_depth: int | None = None,
+) -> FilteredFrame | GpuFrame:
     """Apply fixed endpoints or consume peaks from `peaks.analyze`.
 
     Integer endpoints and peak offsets use native sample code values. If

@@ -1,0 +1,655 @@
+use std::io::Cursor;
+use std::mem::ManuallyDrop;
+use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ash::vk;
+use vk::{
+    AccessFlags as Access, BufferUsageFlags as Usage, MemoryPropertyFlags as Memory,
+    PipelineStageFlags as Stage,
+};
+
+use crate::{Error, Plane, Result};
+
+struct Instance {
+    raw: ash::Instance,
+    _entry: ash::Entry,
+}
+
+impl Instance {
+    fn new() -> Result<Self> {
+        let entry = load_entry()?;
+        let extensions = unsafe { entry.enumerate_instance_extension_properties(None)? };
+        let portability = extensions.iter().any(|extension| {
+            extension.extension_name_as_c_str() == Ok(ash::khr::portability_enumeration::NAME)
+        });
+        let app = vk::ApplicationInfo::default()
+            .application_name(c"genga-panel")
+            .api_version(vk::API_VERSION_1_1);
+        let names = [ash::khr::portability_enumeration::NAME.as_ptr()];
+        let mut info = vk::InstanceCreateInfo::default().application_info(&app);
+        if portability {
+            info = info
+                .enabled_extension_names(&names)
+                .flags(vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR);
+        }
+        // SAFETY: the extensions were queried and the creation inputs live through the call.
+        let raw = unsafe { entry.create_instance(&info, None)? };
+        Ok(Self { raw, _entry: entry })
+    }
+}
+
+fn load_entry() -> Result<ash::Entry> {
+    // SAFETY: use the system loader and retain it for the instance lifetime.
+    let error = match unsafe { ash::Entry::load() } {
+        Ok(entry) => return Ok(entry),
+        Err(error) => error,
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use std::path::PathBuf;
+
+        // Python's loader search can omit the Vulkan SDK's install directory.
+        let sdk = std::env::var_os("VULKAN_SDK")
+            .map(|path| PathBuf::from(path).join("lib/libvulkan.1.dylib"));
+        let installed = [
+            "/usr/local/lib/libvulkan.1.dylib",
+            "/opt/homebrew/lib/libvulkan.1.dylib",
+        ]
+        .map(PathBuf::from);
+        for path in sdk.into_iter().chain(installed) {
+            // SAFETY: these paths refer to the SDK or system Vulkan loader.
+            if let Ok(entry) = unsafe { ash::Entry::load_from(path) } {
+                return Ok(entry);
+            }
+        }
+    }
+    Err(error.into())
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: all owned devices have been destroyed first.
+        unsafe { self.raw.destroy_instance(None) };
+    }
+}
+
+pub(super) struct Core {
+    raw: ash::Device,
+    queue: vk::Queue,
+    family: u32,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    pub(super) max_storage_size: u32,
+    pub(super) name: String,
+    instance: ManuallyDrop<Instance>,
+    abandoned: AtomicBool,
+}
+
+impl Core {
+    fn new(index: usize) -> Result<Arc<Self>> {
+        let instance = Instance::new()?;
+        // SAFETY: enumeration and property queries are on physical devices of this instance.
+        let devices = unsafe { instance.raw.enumerate_physical_devices()? };
+        let (physical, properties, family) = devices
+            .into_iter()
+            .filter_map(|physical| {
+                let properties = unsafe { instance.raw.get_physical_device_properties(physical) };
+                if properties.api_version < vk::API_VERSION_1_1 {
+                    return None;
+                }
+                let families = unsafe {
+                    instance
+                        .raw
+                        .get_physical_device_queue_family_properties(physical)
+                };
+                let family = families.iter().position(|family| {
+                    family.queue_count > 0 && family.queue_flags.contains(vk::QueueFlags::COMPUTE)
+                })?;
+                Some((physical, properties, family as u32))
+            })
+            .nth(index)
+            .ok_or(Error::NoDevice(index))?;
+        let extensions = unsafe {
+            instance
+                .raw
+                .enumerate_device_extension_properties(physical)?
+        };
+        let names = [ash::khr::portability_subset::NAME.as_ptr()];
+        let priorities = [1.0];
+        let queues = [vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family)
+            .queue_priorities(&priorities)];
+        let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
+        if extensions.iter().any(|extension| {
+            extension.extension_name_as_c_str() == Ok(ash::khr::portability_subset::NAME)
+        }) {
+            info = info.enabled_extension_names(&names);
+        }
+        // SAFETY: the selected family supports compute and supplied one queue.
+        let raw = unsafe { instance.raw.create_device(physical, &info, None)? };
+        let queue = unsafe { raw.get_device_queue(family, 0) };
+        let memory = unsafe { instance.raw.get_physical_device_memory_properties(physical) };
+        let name = properties.device_name_as_c_str().map_or_else(
+            |_| "Unknown Vulkan device".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        Ok(Arc::new(Self {
+            raw,
+            queue,
+            family,
+            memory,
+            name,
+            max_storage_size: properties.limits.max_storage_buffer_range,
+            instance: ManuallyDrop::new(instance),
+            abandoned: AtomicBool::new(false),
+        }))
+    }
+
+    fn can_destroy(&self) -> bool {
+        !self.abandoned.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        if self.can_destroy() {
+            // SAFETY: all resources own an Arc. Destroy the device before unmapping
+            // the Vulkan loader, and only after submissions have completed.
+            unsafe {
+                self.raw.destroy_device(None);
+                ManuallyDrop::drop(&mut self.instance);
+            }
+        }
+    }
+}
+
+pub(super) struct Buffer {
+    pub(super) core: Arc<Core>,
+    raw: vk::Buffer,
+    memory: vk::DeviceMemory,
+    size: u64,
+}
+
+impl Buffer {
+    pub(super) fn plane(core: &Arc<Core>, size: u64) -> Result<Self> {
+        Self::new(
+            core,
+            size,
+            Usage::STORAGE_BUFFER | Usage::TRANSFER_SRC | Usage::TRANSFER_DST,
+            Memory::DEVICE_LOCAL,
+        )
+    }
+
+    pub(super) fn staging(core: &Arc<Core>, size: u64) -> Result<Self> {
+        Self::new(
+            core,
+            size,
+            Usage::TRANSFER_SRC | Usage::TRANSFER_DST,
+            Memory::HOST_VISIBLE | Memory::HOST_COHERENT,
+        )
+    }
+
+    fn new(core: &Arc<Core>, size: u64, usage: Usage, flags: Memory) -> Result<Self> {
+        if !core.can_destroy() {
+            return Err(Error::CommandPool);
+        }
+        let mut buffer = Self {
+            core: Arc::clone(core),
+            raw: vk::Buffer::null(),
+            memory: vk::DeviceMemory::null(),
+            size,
+        };
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: allocation and bind use the requirements of this buffer.
+        unsafe {
+            buffer.raw = core.raw.create_buffer(&info, None)?;
+            let requirements = core.raw.get_buffer_memory_requirements(buffer.raw);
+            let memory_type = (0..core.memory.memory_type_count)
+                .find(|&index| {
+                    requirements.memory_type_bits & (1 << index) != 0
+                        && core.memory.memory_types[index as usize]
+                            .property_flags
+                            .contains(flags)
+                })
+                .ok_or(Error::MemoryType(flags))?;
+            let allocation = vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type);
+            buffer.memory = core.raw.allocate_memory(&allocation, None)?;
+            core.raw.bind_buffer_memory(buffer.raw, buffer.memory, 0)?;
+        }
+        Ok(buffer)
+    }
+
+    pub(super) fn write(&mut self, fill: impl FnOnce(&mut [u8])) -> Result<()> {
+        let size = self.size as usize;
+        let mapping = self.map()?;
+        // SAFETY: only coherent host buffers are mapped, before any device reads them.
+        // Initialize the bytes before constructing the mutable slice.
+        unsafe {
+            mapping.ptr.write_bytes(0, size);
+            fill(slice::from_raw_parts_mut(mapping.ptr, size));
+        }
+        Ok(())
+    }
+
+    pub(super) fn read<T>(&mut self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        let size = self.size as usize;
+        let mapping = self.map()?;
+        // SAFETY: the coherent staging buffer was filled by a completed copy.
+        Ok(read(unsafe { slice::from_raw_parts(mapping.ptr, size) }))
+    }
+
+    fn map(&mut self) -> Result<Mapping<'_>> {
+        // SAFETY: all callers map an idle, host-visible allocation. The mutable
+        // borrow prevents overlapping maps and destruction while mapped.
+        let ptr = unsafe {
+            self.core
+                .raw
+                .map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty())?
+        };
+        Ok(Mapping {
+            buffer: self,
+            ptr: ptr.cast(),
+        })
+    }
+
+    fn descriptor(&self) -> vk::DescriptorBufferInfo {
+        vk::DescriptorBufferInfo::default()
+            .buffer(self.raw)
+            .range(self.size)
+    }
+}
+
+struct Mapping<'a> {
+    buffer: &'a mut Buffer,
+    ptr: *mut u8,
+}
+
+impl Drop for Mapping<'_> {
+    fn drop(&mut self) {
+        // SAFETY: each successful map has one matching unmap.
+        unsafe { self.buffer.core.raw.unmap_memory(self.buffer.memory) };
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if !self.core.can_destroy() {
+            return;
+        }
+        // SAFETY: submissions using these buffers complete before their borrows end.
+        unsafe {
+            self.core.raw.destroy_buffer(self.raw, None);
+            self.core.raw.free_memory(self.memory, None);
+        }
+    }
+}
+
+struct Commands {
+    core: Arc<Core>,
+    pool: vk::CommandPool,
+    command: vk::CommandBuffer,
+    fence: vk::Fence,
+    failed: bool,
+}
+
+impl Commands {
+    fn new(core: &Arc<Core>) -> Result<Self> {
+        let mut commands = Self {
+            core: Arc::clone(core),
+            pool: vk::CommandPool::null(),
+            command: vk::CommandBuffer::null(),
+            fence: vk::Fence::null(),
+            failed: false,
+        };
+        // SAFETY: the pool belongs to the queue family selected at device creation.
+        unsafe {
+            commands.pool = core.raw.create_command_pool(
+                &vk::CommandPoolCreateInfo::default().queue_family_index(core.family),
+                None,
+            )?;
+            commands.command = core.raw.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(commands.pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )?[0];
+            commands.fence = core
+                .raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)?;
+        }
+        Ok(commands)
+    }
+
+    fn run(&mut self, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+        if self.failed {
+            return Err(Error::CommandPool);
+        }
+        let device = &self.core.raw;
+        // SAFETY: the runtime mutex serializes the queue and command pool. The
+        // previous submission completed before resetting, and all resources
+        // borrowed by the caller are alive until this wait completes.
+        unsafe {
+            device.reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())?;
+            device.begin_command_buffer(
+                self.command,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            record(self.command);
+            device.end_command_buffer(self.command)?;
+            device.reset_fences(&[self.fence])?;
+            let commands = [self.command];
+            let submit = [vk::SubmitInfo::default().command_buffers(&commands)];
+            let completion = match device.queue_submit(self.core.queue, &submit, self.fence) {
+                Ok(()) => device.wait_for_fences(&[self.fence], true, u64::MAX),
+                Err(error @ vk::Result::ERROR_DEVICE_LOST) => Err(error),
+                Err(error) => return Err(error.into()),
+            };
+            if let Err(error) = completion {
+                self.failed = true;
+                // A failed host wait may leave work pending. Reap it before
+                // the caller can free the submission's buffers.
+                match device.queue_wait_idle(self.core.queue) {
+                    Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST) => {}
+                    // Completion is unknown. Retain the Vulkan handles rather
+                    // than destroying buffers a submission may still read.
+                    Err(_) => self.core.abandoned.store(true, Ordering::Release),
+                }
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Commands {
+    fn drop(&mut self) {
+        if !self.core.can_destroy() {
+            return;
+        }
+        // SAFETY: run either finishes the submission or marks a lost device.
+        unsafe {
+            self.core.raw.destroy_fence(self.fence, None);
+            self.core.raw.destroy_command_pool(self.pool, None);
+        }
+    }
+}
+
+struct MapPipeline {
+    core: Arc<Core>,
+    descriptors: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    shader: vk::ShaderModule,
+    pipeline: vk::Pipeline,
+}
+
+impl MapPipeline {
+    fn new(core: &Arc<Core>) -> Result<Self> {
+        let mut map = Self {
+            core: Arc::clone(core),
+            descriptors: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            shader: vk::ShaderModule::null(),
+            pipeline: vk::Pipeline::null(),
+        };
+        let code = ash::util::read_spv(&mut Cursor::new(include_bytes!("../shaders/map.spv")))
+            .map_err(Error::Shader)?;
+        let bindings = [0, 1, 2].map(|binding| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(binding)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        });
+        let push = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .size(32)];
+        // SAFETY: the three storage bindings and 32-byte push block match the shader.
+        unsafe {
+            map.descriptors = core.raw.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )?;
+            map.layout = core.raw.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&[map.descriptors])
+                    .push_constant_ranges(&push),
+                None,
+            )?;
+            map.shader = core
+                .raw
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?;
+            let stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .module(map.shader)
+                .name(c"main");
+            let info = [vk::ComputePipelineCreateInfo::default()
+                .stage(stage)
+                .layout(map.layout)];
+            map.pipeline =
+                match core
+                    .raw
+                    .create_compute_pipelines(vk::PipelineCache::null(), &info, None)
+                {
+                    Ok(pipelines) => pipelines[0],
+                    Err((pipelines, error)) => {
+                        for pipeline in pipelines {
+                            core.raw.destroy_pipeline(pipeline, None);
+                        }
+                        return Err(error.into());
+                    }
+                };
+        }
+        Ok(map)
+    }
+}
+
+impl Drop for MapPipeline {
+    fn drop(&mut self) {
+        if !self.core.can_destroy() {
+            return;
+        }
+        // SAFETY: pipeline resources are released after their submissions complete.
+        unsafe {
+            self.core.raw.destroy_pipeline(self.pipeline, None);
+            self.core.raw.destroy_shader_module(self.shader, None);
+            self.core.raw.destroy_pipeline_layout(self.layout, None);
+            self.core
+                .raw
+                .destroy_descriptor_set_layout(self.descriptors, None);
+        }
+    }
+}
+
+struct DescriptorPool<'a> {
+    core: &'a Core,
+    pool: vk::DescriptorPool,
+}
+
+impl<'a> DescriptorPool<'a> {
+    fn new(core: &'a Core, count: u32) -> Result<Self> {
+        let sizes = [vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::STORAGE_BUFFER)
+            .descriptor_count(count * 3)];
+        let info = vk::DescriptorPoolCreateInfo::default()
+            .max_sets(count)
+            .pool_sizes(&sizes);
+        // SAFETY: Vulkan copies the pool configuration before this call returns.
+        let pool = unsafe { core.raw.create_descriptor_pool(&info, None)? };
+        Ok(Self { core, pool })
+    }
+}
+
+impl Drop for DescriptorPool<'_> {
+    fn drop(&mut self) {
+        // SAFETY: descriptor sets stay alive through the synchronous submission.
+        if self.core.can_destroy() {
+            unsafe { self.core.raw.destroy_descriptor_pool(self.pool, None) };
+        }
+    }
+}
+
+pub(super) struct Runtime {
+    pub(super) core: Arc<Core>,
+    commands: Mutex<Commands>,
+    map: MapPipeline,
+}
+
+impl Runtime {
+    pub(super) fn new(index: usize) -> Result<Self> {
+        let core = Core::new(index)?;
+        let commands = Mutex::new(Commands::new(&core)?);
+        let map = MapPipeline::new(&core)?;
+        Ok(Self {
+            core,
+            commands,
+            map,
+        })
+    }
+
+    fn run(&self, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+        self.commands
+            .lock()
+            .map_err(|_| Error::CommandPool)?
+            .run(record)
+    }
+
+    pub(super) fn copy(&self, input: &Buffer, output: &Buffer, readback: bool) -> Result<()> {
+        let device = &self.core.raw;
+        self.run(|cmd| {
+            // SAFETY: the buffers have equal sizes and the required transfer usage.
+            unsafe {
+                if readback {
+                    let barrier = [vk::MemoryBarrier::default()
+                        .src_access_mask(Access::SHADER_WRITE | Access::TRANSFER_WRITE)
+                        .dst_access_mask(Access::TRANSFER_READ)];
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        Stage::COMPUTE_SHADER | Stage::TRANSFER,
+                        Stage::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &barrier,
+                        &[],
+                        &[],
+                    );
+                }
+                let copy = [vk::BufferCopy::default().size(input.size)];
+                device.cmd_copy_buffer(cmd, input.raw, output.raw, &copy);
+                if readback {
+                    let barrier = [vk::MemoryBarrier::default()
+                        .src_access_mask(Access::TRANSFER_WRITE)
+                        .dst_access_mask(Access::HOST_READ)];
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        Stage::TRANSFER,
+                        Stage::HOST,
+                        vk::DependencyFlags::empty(),
+                        &barrier,
+                        &[],
+                        &[],
+                    );
+                }
+            }
+        })
+    }
+
+    pub(super) fn map(&self, inputs: &[&Plane], table: &[u32]) -> Result<Vec<Plane>> {
+        let mut lookup = Buffer::new(
+            &self.core,
+            (table.len() * 4) as u64,
+            Usage::STORAGE_BUFFER,
+            Memory::HOST_VISIBLE | Memory::HOST_COHERENT,
+        )?;
+        lookup.write(|target| {
+            for (word, &value) in target.as_chunks_mut::<4>().0.iter_mut().zip(table) {
+                *word = value.to_le_bytes();
+            }
+        })?;
+        let outputs = inputs
+            .iter()
+            .map(|input| {
+                let layout = input.layout;
+                Ok(Plane {
+                    buffer: Buffer::plane(&self.core, layout.size)?,
+                    layout,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let device = &self.core.raw;
+        let count = u32::try_from(inputs.len())
+            .ok()
+            .filter(|&count| count <= u32::MAX / 3)
+            .ok_or(Error::InvalidPlane)?;
+        let pool = DescriptorPool::new(&self.core, count)?;
+        let layouts = vec![self.map.descriptors; inputs.len()];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool.pool)
+            .set_layouts(&layouts);
+        // SAFETY: the pool reserves precisely these sets of three storage bindings.
+        let sets = unsafe { device.allocate_descriptor_sets(&info)? };
+        for ((input, output), &set) in inputs.iter().zip(&outputs).zip(&sets) {
+            let buffers = [
+                input.buffer.descriptor(),
+                lookup.descriptor(),
+                output.buffer.descriptor(),
+            ];
+            let writes = [0, 1, 2].map(|binding| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(binding)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(slice::from_ref(&buffers[binding as usize]))
+            });
+            // SAFETY: these descriptor sets are private and have not been submitted.
+            unsafe { device.update_descriptor_sets(&writes, &[]) };
+        }
+        self.run(|cmd| {
+            // SAFETY: dispatch geometry and storage ranges were validated. Each
+            // invocation writes only words it owns, and output planes never alias inputs.
+            unsafe {
+                for output in &outputs {
+                    device.cmd_fill_buffer(cmd, output.buffer.raw, 0, output.buffer.size, 0);
+                }
+                let barrier = [vk::MemoryBarrier::default()
+                    .src_access_mask(Access::TRANSFER_WRITE | Access::SHADER_WRITE)
+                    .dst_access_mask(Access::SHADER_READ | Access::SHADER_WRITE)];
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    Stage::TRANSFER | Stage::COMPUTE_SHADER,
+                    Stage::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &barrier,
+                    &[],
+                    &[],
+                );
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.map.pipeline);
+                for (&set, input) in sets.iter().zip(inputs) {
+                    let (push, groups) = input.layout.dispatch(table.len() as u32);
+                    device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        self.map.layout,
+                        0,
+                        &[set],
+                        &[],
+                    );
+                    device.cmd_push_constants(
+                        cmd,
+                        self.map.layout,
+                        vk::ShaderStageFlags::COMPUTE,
+                        0,
+                        &push,
+                    );
+                    device.cmd_dispatch(cmd, groups, 1, 1);
+                }
+            }
+        })?;
+        Ok(outputs)
+    }
+}

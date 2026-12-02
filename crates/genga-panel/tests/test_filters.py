@@ -29,11 +29,23 @@ def test_composition_uses_typed_stats() -> None:
     shades = gray_shades.analyze(image)
     assert 1 < len(shades) < 9
     bits = (len(shades) - 1).bit_length()
-    for method in (0, 1):
+    for method in posterize.Method:
         np.testing.assert_array_equal(
             posterize.apply(image, shades=shades, method=method),
             posterize.apply(image, bits=bits, method=method),
         )
+
+
+def test_posterize_method_enum_accepts_legacy_codes() -> None:
+    image = np.tile(np.array([24, 24, 80, 100, 130, 235], dtype=np.uint8), (6, 1))
+    np.testing.assert_array_equal(
+        posterize.apply(image, bits=2, method=posterize.Method.EVENLY_SPACED),
+        posterize.apply(image, bits=2, method=0),
+    )
+    np.testing.assert_array_equal(
+        posterize.apply(image, bits=2, method=posterize.Method.LLOYD_MAX),
+        posterize.apply(image, bits=2, method=1),
+    )
 
 
 def test_wide_strided_rgb_and_yuv() -> None:

@@ -2,8 +2,11 @@ use nimages::posterize::{self, PosterizeError};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::frame::{Format, Frame, max_sample};
+use crate::frame::{Frame, max_sample};
+#[cfg(feature = "vulkan")]
+use crate::gpu::GpuFrame;
 use crate::gray_shades::GrayShades;
+use crate::lut::LookupTable;
 
 fn to_py_err(error: PosterizeError) -> PyErr {
     if error == PosterizeError::Allocation {
@@ -13,20 +16,7 @@ fn to_py_err(error: PosterizeError) -> PyErr {
     }
 }
 
-/// Reduce the number of levels in each plane, preserving the input sample format.
-#[pyfunction(signature = (image, *, bits=None, method=0, shades=None, bit_depth=None))]
-fn apply_posterize<'py>(
-    image: &Bound<'py, PyAny>,
-    bits: Option<u8>,
-    method: u8,
-    shades: Option<PyRef<'py, GrayShades>>,
-    bit_depth: Option<u8>,
-) -> PyResult<Bound<'py, PyAny>> {
-    if method > 1 {
-        return Err(PyValueError::new_err("posterize method must be 0 or 1"));
-    }
-    let mut frame = Frame::read(image, bit_depth, false)?;
-    let depth = frame.format.integer_depth()?;
+fn resolve_bits(bits: Option<u8>, shades: Option<&GrayShades>, depth: u8) -> PyResult<u8> {
     let bits = match (bits, shades) {
         (Some(bits), None) => bits,
         (None, Some(shades)) if shades.bit_depth == depth => {
@@ -50,33 +40,72 @@ fn apply_posterize<'py>(
             "posterize bits must be between 1 and {depth}"
         )));
     }
+    Ok(bits)
+}
+
+fn evenly_spaced_table(bits: u8, depth: u8) -> PyResult<LookupTable> {
+    if depth == 8 {
+        posterize::posterize_lut(bits)
+            .map(|table| LookupTable::U8(Box::new(table)))
+            .ok_or_else(|| PyValueError::new_err("invalid posterize bits"))
+    } else {
+        posterize::posterize_lut_u16(bits, depth)
+            .map(LookupTable::U16)
+            .map_err(to_py_err)
+    }
+}
+
+fn fitted_table(frame: &Frame, bits: u8, depth: u8) -> PyResult<LookupTable> {
+    let hist = frame.histogram(false)?;
+    let levels = posterize::lloyd_max_levels(hist.counts(), 1usize << bits).map_err(to_py_err)?;
+    if depth == 8 {
+        posterize::posterize_lut_from_levels_u8(&levels)
+            .map(|table| LookupTable::U8(Box::new(table)))
+            .map_err(to_py_err)
+    } else {
+        posterize::posterize_lut_from_levels_u16(&levels, max_sample(depth))
+            .map(LookupTable::U16)
+            .map_err(to_py_err)
+    }
+}
+
+/// Reduce the number of levels in each plane, preserving the input sample format.
+#[pyfunction(signature = (image, *, bits=None, method=0, shades=None, bit_depth=None))]
+fn apply_posterize<'py>(
+    image: &Bound<'py, PyAny>,
+    bits: Option<u8>,
+    method: u8,
+    shades: Option<PyRef<'py, GrayShades>>,
+    bit_depth: Option<u8>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if method > 1 {
+        return Err(PyValueError::new_err("posterize method must be 0 or 1"));
+    }
     let py = image.py();
-    py.detach(|| -> PyResult<()> {
-        let fitted = if method == 1 {
-            let hist = frame.histogram(false)?;
-            Some(posterize::lloyd_max_levels(hist.counts(), 1usize << bits).map_err(to_py_err)?)
-        } else {
-            None
-        };
-        match (frame.format, fitted) {
-            (Format::U8, Some(levels)) => {
-                frame.map_u8(&posterize::posterize_lut_from_levels_u8(&levels).map_err(to_py_err)?);
-            }
-            (Format::U8, None) => {
-                let table = posterize::posterize_lut(bits)
-                    .ok_or_else(|| PyValueError::new_err("invalid posterize bits"))?;
-                frame.map_u8(&table);
-            }
-            (_, Some(levels)) => {
-                frame.map_u16(
-                    &posterize::posterize_lut_from_levels_u16(&levels, max_sample(depth))
-                        .map_err(to_py_err)?,
-                );
-            }
-            (_, None) => {
-                frame.map_u16(&posterize::posterize_lut_u16(bits, depth).map_err(to_py_err)?)
-            }
+    #[cfg(feature = "vulkan")]
+    if let Ok(frame) = image.cast::<GpuFrame>() {
+        if method != 0 {
+            return Err(PyValueError::new_err(
+                "Vulkan posterization supports evenly spaced levels (method=0)",
+            ));
         }
+        let frame = frame.get();
+        frame.check_depth(bit_depth)?;
+        let bits = resolve_bits(bits, shades.as_deref(), frame.bit_depth)?;
+        let result = py.detach(|| frame.map(evenly_spaced_table(bits, frame.bit_depth)?))?;
+        return Bound::new(py, result).map(Bound::into_any);
+    }
+
+    let mut frame = Frame::read(image, bit_depth, false)?;
+    let depth = frame.format.integer_depth()?;
+    let bits = resolve_bits(bits, shades.as_deref(), depth)?;
+    py.detach(|| -> PyResult<()> {
+        let table = if method == 1 {
+            fitted_table(&frame, bits, depth)?
+        } else {
+            evenly_spaced_table(bits, depth)?
+        };
+        table.apply(&mut frame);
         Ok(())
     })?;
     frame.into_python(py)

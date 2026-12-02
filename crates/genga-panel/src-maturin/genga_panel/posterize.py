@@ -2,6 +2,52 @@
 
 from __future__ import annotations
 
-from ._genga_panel import apply_posterize as apply
+from enum import IntEnum
+from typing import Literal, overload
 
-__all__ = ["apply"]
+from ._frame import FilteredFrame, Frame
+from ._genga_panel import apply_posterize
+from .gpu import GpuFrame
+from .gray_shades import GrayShades
+
+__all__ = ["Method", "apply"]
+
+
+class Method(IntEnum):
+    """How posterization picks its output levels."""
+
+    EVENLY_SPACED = 0
+    LLOYD_MAX = 1
+
+
+type _Method = Method | Literal[0, 1]
+
+
+@overload
+def apply(
+    image: Frame,
+    *,
+    bits: int | None = None,
+    method: _Method = Method.EVENLY_SPACED,
+    shades: GrayShades | None = None,
+    bit_depth: int | None = None,
+) -> FilteredFrame: ...
+@overload
+def apply(
+    image: GpuFrame,
+    *,
+    bits: int | None = None,
+    method: _Method = Method.EVENLY_SPACED,
+    shades: GrayShades | None = None,
+    bit_depth: int | None = None,
+) -> GpuFrame: ...
+def apply(
+    image: Frame | GpuFrame,
+    *,
+    bits: int | None = None,
+    method: _Method = Method.EVENLY_SPACED,
+    shades: GrayShades | None = None,
+    bit_depth: int | None = None,
+) -> FilteredFrame | GpuFrame:
+    """Reduce levels in each plane, preserving the input sample format."""
+    return apply_posterize(image, bits=bits, method=Method(method).value, shades=shades, bit_depth=bit_depth)

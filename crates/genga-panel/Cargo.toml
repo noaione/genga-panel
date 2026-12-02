@@ -10,6 +10,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "A collection of library for processing manga pages"
 
+[features]
+vulkan = ["dep:genga-vulkan"]
+
 [dependencies]
 pyo3.workspace = true
 thiserror.workspace = true
@@ -17,6 +20,7 @@ thiserror.workspace = true
 nimages.workspace = true
 mangaspreads = { path = "../mangaspreads" }
 mangacolor = { path = "../mangacolor" }
+genga-vulkan = { path = "../genga-vulkan", optional = true }
 
 [lib]
 name = "_genga_panel"

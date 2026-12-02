@@ -33,7 +33,7 @@ from genga_panel import deblur, gray_shades, levels, peaks, posterize
 stats = peaks.analyze(page)
 leveled = levels.apply(page, stats=stats, auto_gamma=True)
 shades = gray_shades.analyze(leveled)
-reduced = posterize.apply(leveled, shades=shades, method=1)
+reduced = posterize.apply(leveled, shades=shades, method=posterize.Method.LLOYD_MAX)
 sharp = deblur.apply(leveled, method=1)
 ```
 
@@ -48,5 +48,32 @@ Use `peaks.resolve_book(stats)` on per-page `peaks.analyze` results for
 book-wide fallback. Each corrected copy reports
 `book_peak_used` and `level_eligible`. Apply levels only to eligible pages
 when using book fallback. Pass `bits=4` to `posterize.apply` for fixed depth,
-or pass gray shades to infer the depth. Method 0 uses evenly spaced levels
-and method 1 fits them to the input histogram.
+or pass gray shades to infer the depth. `posterize.Method.EVENLY_SPACED`
+uses fixed spacing and `posterize.Method.LLOYD_MAX` fits levels to the input
+histogram.
+
+## Vulkan lookup filters
+
+Build the wheel with the opt-in Vulkan feature.
+
+```sh
+maturin build --release --locked --features vulkan \
+  --manifest-path crates/genga-panel/Cargo.toml
+```
+
+```python
+from genga_panel import gpu, levels, posterize
+
+device = gpu.Device()
+resident = device.upload(page)
+leveled = levels.apply(resident, black=12, white=245)
+reduced = posterize.apply(leveled, bits=4)
+output = device.download(reduced)
+```
+
+Use `gpu.is_built()` to check whether the wheel includes Vulkan. Opening a
+device requires a Vulkan 1.1 compute driver and the system Vulkan loader.
+Upload accepts the same integer Gray, RGB, and planar YUV layouts as the CPU
+filters. Pass `bit_depth` when uploading `uint16`. Operations use the stored
+depth and keep the result on the same device. The Vulkan prototype covers
+integer levels and `posterize.Method.EVENLY_SPACED`.

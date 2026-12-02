@@ -95,7 +95,7 @@ impl Plane {
     }
 }
 
-fn u16_bytes(samples: &[u16]) -> &[u8] {
+pub(crate) fn u16_bytes(samples: &[u16]) -> &[u8] {
     // SAFETY: initialized u16 samples have no padding and the slice keeps them alive.
     unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
 }
@@ -163,6 +163,28 @@ impl Frame {
             Planes::Packed(plane) => slice::from_mut(plane),
             Planes::Yuv(planes) => planes,
         }
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn planes(&self) -> &[Plane] {
+        match &self.planes {
+            Planes::Packed(plane) => slice::from_ref(plane),
+            Planes::Yuv(planes) => planes,
+        }
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn from_planes(format: Format, mut planes: Vec<Plane>) -> PyResult<Self> {
+        let planes = match planes.len() {
+            1 => Planes::Packed(planes.remove(0)),
+            3 => Planes::Yuv(
+                planes
+                    .try_into()
+                    .map_err(|_| PyValueError::new_err("invalid plane count"))?,
+            ),
+            _ => return Err(PyValueError::new_err("invalid plane count")),
+        };
+        Ok(Self { planes, format })
     }
 
     pub(crate) fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {

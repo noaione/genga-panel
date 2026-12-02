@@ -180,23 +180,36 @@ def resolve_book_peaks(
     peak_offset: int = 0,
 ) -> list[PeakStats]: ...
 def analyze_gray_shades(image: Frame, *, bit_depth: int | None = None, threshold: float = 0.01) -> GrayShades: ...
+
+class Device:
+    def __init__(self, device_index: int = 0) -> None: ...
+    @property
+    def name(self) -> str: ...
+    def upload(self, image: Frame, *, bit_depth: int | None = None) -> GpuFrame: ...
+    def download(self, frame: GpuFrame) -> FilteredFrame: ...
+
+class GpuFrame:
+    @property
+    def bit_depth(self) -> int: ...
+
+def vulkan_is_built() -> bool: ...
 def apply_levels(
-    image: Frame,
+    image: Frame | GpuFrame,
     bit_depth: int | None,
     endpoints: tuple[float | None, float | None],
     gamma: float,
     peak_offset: int,
     auto_gamma: bool,
     stats: PeakStats | None,
-) -> FilteredFrame: ...
+) -> FilteredFrame | GpuFrame: ...
 def apply_posterize(
-    image: Frame,
+    image: Frame | GpuFrame,
     *,
     bits: int | None = None,
     method: int = 0,
     shades: GrayShades | None = None,
     bit_depth: int | None = None,
-) -> FilteredFrame: ...
+) -> FilteredFrame | GpuFrame: ...
 def apply_deblur(
     image: Frame,
     bit_depth: int | None,

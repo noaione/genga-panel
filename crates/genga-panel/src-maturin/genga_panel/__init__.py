@@ -9,7 +9,7 @@ Tools for processing manga pages.
 
 from __future__ import annotations
 
-from . import color, deblur, gray_shades, levels, peaks, posterize, spreads
+from . import color, deblur, gpu, gray_shades, levels, peaks, posterize, spreads
 from ._genga_panel import __version__
 
-__all__ = ["__version__", "color", "deblur", "gray_shades", "levels", "peaks", "posterize", "spreads"]
+__all__ = ["__version__", "color", "deblur", "gpu", "gray_shades", "levels", "peaks", "posterize", "spreads"]

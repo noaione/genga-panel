@@ -1,0 +1,13 @@
+[package]
+name = "genga-vulkan"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Standalone Vulkan compute backend for decoded pages"
+
+[dependencies]
+ash.workspace = true
+thiserror.workspace = true
