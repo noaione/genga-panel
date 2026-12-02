@@ -3,10 +3,11 @@ use pyo3::prelude::*;
 
 #[cfg(feature = "vulkan")]
 use {
-    crate::frame::{Format, Frame, Plane, Samples, u16_bytes},
+    crate::frame::{Frame, Samples, shaped_view, u16_bytes},
     crate::lut::LookupTable,
     crate::pixels::Shape,
     pyo3::exceptions::PyValueError,
+    pyo3::types::{PyBytes, PyTuple},
 };
 
 #[pyclass(module = "genga_panel.gpu", frozen)]
@@ -94,38 +95,31 @@ impl Device {
         frame: &Bound<'_, GpuFrame>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let frame = frame.get();
-        let image = py.detach(|| {
-            let planes = frame
-                .planes
-                .iter()
-                .map(|plane| {
-                    let bytes = self.inner.download(&plane.storage).map_err(to_py_err)?;
-                    let samples = if frame.bit_depth == 8 {
-                        Samples::U8(bytes)
-                    } else {
-                        Samples::U16(
-                            bytes
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|&bytes| u16::from_le_bytes(bytes))
-                                .collect(),
-                        )
-                    };
-                    Ok(Plane {
-                        shape: plane.shape,
-                        samples,
-                    })
+        let wide = frame.bit_depth != 8;
+        let code = if wide { "H" } else { "B" };
+        let download = |plane: &GpuPlane| {
+            let owner = PyBytes::new_with(py, plane.storage.byte_len(), |output| {
+                py.detach(|| {
+                    self.inner
+                        .download_into(&plane.storage, output)
+                        .map_err(to_py_err)?;
+                    if wide && cfg!(target_endian = "big") {
+                        for sample in output.as_chunks_mut::<2>().0 {
+                            sample.swap(0, 1);
+                        }
+                    }
+                    Ok(())
                 })
-                .collect::<PyResult<_>>()?;
-            let format = if frame.bit_depth == 8 {
-                Format::U8
-            } else {
-                Format::U16(frame.bit_depth)
-            };
-            Frame::from_planes(format, planes)
-        })?;
-        image.into_python(py)
+            })?;
+            shaped_view(&owner, plane.shape, code)
+        };
+        match frame.planes.as_slice() {
+            [plane] => download(plane),
+            [y, u, v] => {
+                PyTuple::new(py, [download(y)?, download(u)?, download(v)?]).map(Bound::into_any)
+            }
+            _ => Err(PyValueError::new_err("invalid plane count")),
+        }
     }
 }
 

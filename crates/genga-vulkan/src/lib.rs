@@ -27,6 +27,8 @@ pub enum Error {
     InvalidTable,
     #[error("the Vulkan command pool is unavailable after a previous failure")]
     CommandPool,
+    #[error("the Vulkan buffer mapping is unavailable after a previous failure")]
+    Mapping,
     #[error("invalid embedded Vulkan shader: {0}")]
     Shader(std::io::Error),
 }
@@ -54,33 +56,53 @@ impl Device {
         sample_bytes: u32,
     ) -> Result<Plane> {
         let layout = Layout::new(&self.0.core, width, height, sample_bytes)?;
-        let rows = data.chunks_exact(layout.row_bytes as usize);
-        if rows.len() != height || !rows.remainder().is_empty() {
+        if data.len() != layout.packed_size() {
             return Err(Error::InvalidPlane);
         }
-        let mut staging = Buffer::staging(&self.0.core, layout.size)?;
-        staging.write(|target| {
-            for (target, row) in target.chunks_exact_mut(layout.pitch as usize).zip(rows) {
-                target[..row.len()].copy_from_slice(row);
-            }
-        })?;
-        let buffer = Buffer::plane(&self.0.core, layout.size)?;
-        self.0.copy(&staging, &buffer, false)?;
+        let mut buffer = Buffer::plane(&self.0.core, layout.size)?;
+        if buffer.is_direct() {
+            buffer.write_rows(data, layout)?;
+        } else {
+            let mut staging = Buffer::staging(&self.0.core, layout.size, false)?;
+            staging.write_rows(data, layout)?;
+            self.0.copy(&staging, &buffer, false)?;
+        }
         Ok(Plane { buffer, layout })
     }
 
     pub fn download(&self, plane: &Plane) -> Result<Vec<u8>> {
-        self.check_device(plane)?;
         let layout = plane.layout;
-        let mut staging = Buffer::staging(&self.0.core, layout.size)?;
-        self.0.copy(&plane.buffer, &staging, true)?;
-        staging.read(|bytes| {
-            bytes
-                .chunks_exact(layout.pitch as usize)
-                .flat_map(|row| &row[..layout.row_bytes as usize])
-                .copied()
-                .collect()
+        self.read_plane(plane, |bytes| layout.unpack(bytes))
+    }
+
+    /// Read a plane into a tightly packed byte buffer owned by the caller.
+    pub fn download_into(&self, plane: &Plane, output: &mut [u8]) -> Result<()> {
+        let layout = plane.layout;
+        if output.len() != layout.packed_size() {
+            return Err(Error::InvalidPlane);
+        }
+        self.read_plane(plane, |bytes| {
+            if layout.pitch == layout.row_bytes {
+                output.copy_from_slice(bytes);
+            } else {
+                for (output, row) in output
+                    .chunks_exact_mut(layout.row_bytes as usize)
+                    .zip(layout.rows(bytes))
+                {
+                    output.copy_from_slice(row);
+                }
+            }
         })
+    }
+
+    fn read_plane<T>(&self, plane: &Plane, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        self.check_device(plane)?;
+        if plane.buffer.is_direct() {
+            return plane.buffer.read(read);
+        }
+        let staging = Buffer::staging(&self.0.core, plane.layout.size, true)?;
+        self.0.copy(&plane.buffer, &staging, true)?;
+        staging.read(read)
     }
 
     /// Apply one lookup table to each plane without reading pixels back to the host.
@@ -123,6 +145,13 @@ pub struct Plane {
     layout: Layout,
 }
 
+impl Plane {
+    /// Number of bytes in this plane after removing row padding.
+    pub fn byte_len(&self) -> usize {
+        self.layout.packed_size()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Layout {
     width: u32,
@@ -158,6 +187,27 @@ impl Layout {
             size,
             units,
         })
+    }
+
+    fn packed_size(self) -> usize {
+        (self.size as usize / self.pitch as usize) * self.row_bytes as usize
+    }
+
+    fn unpack(self, padded: &[u8]) -> Vec<u8> {
+        if self.pitch == self.row_bytes {
+            return padded.to_vec();
+        }
+        let mut pixels = Vec::with_capacity(self.packed_size());
+        for row in self.rows(padded) {
+            pixels.extend_from_slice(row);
+        }
+        pixels
+    }
+
+    fn rows(self, padded: &[u8]) -> impl Iterator<Item = &[u8]> {
+        padded
+            .chunks_exact(self.pitch as usize)
+            .map(move |row| &row[..self.row_bytes as usize])
     }
 
     fn dispatch(self, table_length: u32) -> ([u8; 32], u32) {

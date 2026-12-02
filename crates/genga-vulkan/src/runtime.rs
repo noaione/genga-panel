@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::mem::ManuallyDrop;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use ash::vk;
 use vk::{
@@ -10,7 +10,7 @@ use vk::{
     PipelineStageFlags as Stage,
 };
 
-use crate::{Error, Plane, Result};
+use crate::{Error, Layout, Plane, Result};
 
 struct Instance {
     raw: ash::Instance,
@@ -80,6 +80,7 @@ pub(super) struct Core {
     queue: vk::Queue,
     family: u32,
     memory: vk::PhysicalDeviceMemoryProperties,
+    prefer_shared_memory: bool,
     pub(super) max_storage_size: u32,
     pub(super) name: String,
     instance: ManuallyDrop<Instance>,
@@ -139,6 +140,12 @@ impl Core {
             queue,
             family,
             memory,
+            // On a discrete GPU, host-visible device-local heaps can be small
+            // and host access can be slower than a dedicated staging copy.
+            prefer_shared_memory: matches!(
+                properties.device_type,
+                vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU
+            ),
             name,
             max_storage_size: properties.limits.max_storage_buffer_range,
             instance: ManuallyDrop::new(instance),
@@ -169,28 +176,52 @@ pub(super) struct Buffer {
     raw: vk::Buffer,
     memory: vk::DeviceMemory,
     size: u64,
+    direct: bool,
+    mapping: Mutex<()>,
 }
+
+const HOST_COHERENT: Memory =
+    Memory::from_raw(Memory::HOST_VISIBLE.as_raw() | Memory::HOST_COHERENT.as_raw());
+const CACHED_COHERENT: Memory =
+    Memory::from_raw(HOST_COHERENT.as_raw() | Memory::HOST_CACHED.as_raw());
 
 impl Buffer {
     pub(super) fn plane(core: &Arc<Core>, size: u64) -> Result<Self> {
+        let preferred = if core.prefer_shared_memory {
+            CACHED_COHERENT
+        } else {
+            Memory::empty()
+        };
         Self::new(
             core,
             size,
             Usage::STORAGE_BUFFER | Usage::TRANSFER_SRC | Usage::TRANSFER_DST,
             Memory::DEVICE_LOCAL,
+            preferred,
         )
     }
 
-    pub(super) fn staging(core: &Arc<Core>, size: u64) -> Result<Self> {
+    pub(super) fn staging(core: &Arc<Core>, size: u64, readback: bool) -> Result<Self> {
         Self::new(
             core,
             size,
             Usage::TRANSFER_SRC | Usage::TRANSFER_DST,
-            Memory::HOST_VISIBLE | Memory::HOST_COHERENT,
+            HOST_COHERENT,
+            if readback {
+                Memory::HOST_CACHED
+            } else {
+                Memory::empty()
+            },
         )
     }
 
-    fn new(core: &Arc<Core>, size: u64, usage: Usage, flags: Memory) -> Result<Self> {
+    fn new(
+        core: &Arc<Core>,
+        size: u64,
+        usage: Usage,
+        required: Memory,
+        preferred: Memory,
+    ) -> Result<Self> {
         if !core.can_destroy() {
             return Err(Error::CommandPool);
         }
@@ -199,6 +230,8 @@ impl Buffer {
             raw: vk::Buffer::null(),
             memory: vk::DeviceMemory::null(),
             size,
+            direct: false,
+            mapping: Mutex::new(()),
         };
         let info = vk::BufferCreateInfo::default()
             .size(size)
@@ -208,14 +241,22 @@ impl Buffer {
         unsafe {
             buffer.raw = core.raw.create_buffer(&info, None)?;
             let requirements = core.raw.get_buffer_memory_requirements(buffer.raw);
-            let memory_type = (0..core.memory.memory_type_count)
-                .find(|&index| {
+            let find = |flags| {
+                (0..core.memory.memory_type_count).find(|&index| {
                     requirements.memory_type_bits & (1 << index) != 0
                         && core.memory.memory_types[index as usize]
                             .property_flags
                             .contains(flags)
                 })
-                .ok_or(Error::MemoryType(flags))?;
+            };
+            let memory_type = find(required | preferred)
+                .or_else(|| find(required))
+                .ok_or(Error::MemoryType(required))?;
+            buffer.direct = core.prefer_shared_memory
+                && required == Memory::DEVICE_LOCAL
+                && core.memory.memory_types[memory_type as usize]
+                    .property_flags
+                    .contains(CACHED_COHERENT);
             let allocation = vk::MemoryAllocateInfo::default()
                 .allocation_size(requirements.size)
                 .memory_type_index(memory_type);
@@ -223,6 +264,10 @@ impl Buffer {
             core.raw.bind_buffer_memory(buffer.raw, buffer.memory, 0)?;
         }
         Ok(buffer)
+    }
+
+    pub(super) fn is_direct(&self) -> bool {
+        self.direct
     }
 
     pub(super) fn write(&mut self, fill: impl FnOnce(&mut [u8])) -> Result<()> {
@@ -237,16 +282,46 @@ impl Buffer {
         Ok(())
     }
 
-    pub(super) fn read<T>(&mut self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+    pub(super) fn write_rows(&mut self, source: &[u8], layout: Layout) -> Result<()> {
+        if source.len() != layout.packed_size() || self.size != layout.size {
+            return Err(Error::InvalidPlane);
+        }
+        let mapping = self.map()?;
+        let pitch = layout.pitch as usize;
+        let row_bytes = layout.row_bytes as usize;
+        // SAFETY: the mapped buffer holds every row at its padded pitch and
+        // cannot overlap the source. No slice is made over uninitialized bytes.
+        unsafe {
+            if pitch == row_bytes {
+                source
+                    .as_ptr()
+                    .copy_to_nonoverlapping(mapping.ptr, source.len());
+            } else {
+                for (index, row) in source.chunks_exact(row_bytes).enumerate() {
+                    let target = mapping.ptr.add(index * pitch);
+                    row.as_ptr().copy_to_nonoverlapping(target, row_bytes);
+                    target.add(row_bytes).write_bytes(0, pitch - row_bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let size = self.size as usize;
         let mapping = self.map()?;
-        // SAFETY: the coherent staging buffer was filled by a completed copy.
+        // SAFETY: the caller has finished writing this coherent buffer. A
+        // published plane is immutable and shader writes are visible to the host.
         Ok(read(unsafe { slice::from_raw_parts(mapping.ptr, size) }))
     }
 
-    fn map(&mut self) -> Result<Mapping<'_>> {
-        // SAFETY: all callers map an idle, host-visible allocation. The mutable
-        // borrow prevents overlapping maps and destruction while mapped.
+    fn map(&self) -> Result<Mapping<'_>> {
+        if !self.core.can_destroy() {
+            return Err(Error::CommandPool);
+        }
+        let lock = self.mapping.lock().map_err(|_| Error::Mapping)?;
+        // SAFETY: callers map coherent allocations. The guard serializes maps
+        // and its borrow of the buffer prevents destruction while mapped.
         let ptr = unsafe {
             self.core
                 .raw
@@ -255,6 +330,7 @@ impl Buffer {
         Ok(Mapping {
             buffer: self,
             ptr: ptr.cast(),
+            _lock: lock,
         })
     }
 
@@ -266,8 +342,9 @@ impl Buffer {
 }
 
 struct Mapping<'a> {
-    buffer: &'a mut Buffer,
+    buffer: &'a Buffer,
     ptr: *mut u8,
+    _lock: MutexGuard<'a, ()>,
 }
 
 impl Drop for Mapping<'_> {
@@ -564,7 +641,8 @@ impl Runtime {
             &self.core,
             (table.len() * 4) as u64,
             Usage::STORAGE_BUFFER,
-            Memory::HOST_VISIBLE | Memory::HOST_COHERENT,
+            HOST_COHERENT,
+            Memory::empty(),
         )?;
         lookup.write(|target| {
             for (word, &value) in target.as_chunks_mut::<4>().0.iter_mut().zip(table) {
@@ -647,6 +725,20 @@ impl Runtime {
                         &push,
                     );
                     device.cmd_dispatch(cmd, groups, 1, 1);
+                }
+                if outputs.iter().any(|plane| plane.buffer.is_direct()) {
+                    let barrier = [vk::MemoryBarrier::default()
+                        .src_access_mask(Access::SHADER_WRITE)
+                        .dst_access_mask(Access::HOST_READ)];
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        Stage::COMPUTE_SHADER,
+                        Stage::HOST,
+                        vk::DependencyFlags::empty(),
+                        &barrier,
+                        &[],
+                        &[],
+                    );
                 }
             }
         })?;

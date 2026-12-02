@@ -91,8 +91,16 @@ impl Plane {
             Samples::F32(samples) => (f32_bytes(samples), "f"),
         };
         let owner = PyBytes::new(py, bytes);
-        PyMemoryView::from(owner.as_any())?.call_method1("cast", (code, self.shape.dimensions()))
+        shaped_view(&owner, self.shape, code)
     }
+}
+
+pub(crate) fn shaped_view<'py>(
+    owner: &Bound<'py, PyBytes>,
+    shape: Shape,
+    code: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    PyMemoryView::from(owner.as_any())?.call_method1("cast", (code, shape.dimensions()))
 }
 
 pub(crate) fn u16_bytes(samples: &[u16]) -> &[u8] {
@@ -171,20 +179,6 @@ impl Frame {
             Planes::Packed(plane) => slice::from_ref(plane),
             Planes::Yuv(planes) => planes,
         }
-    }
-
-    #[cfg(feature = "vulkan")]
-    pub(crate) fn from_planes(format: Format, mut planes: Vec<Plane>) -> PyResult<Self> {
-        let planes = match planes.len() {
-            1 => Planes::Packed(planes.remove(0)),
-            3 => Planes::Yuv(
-                planes
-                    .try_into()
-                    .map_err(|_| PyValueError::new_err("invalid plane count"))?,
-            ),
-            _ => return Err(PyValueError::new_err("invalid plane count")),
-        };
-        Ok(Self { planes, format })
     }
 
     pub(crate) fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {

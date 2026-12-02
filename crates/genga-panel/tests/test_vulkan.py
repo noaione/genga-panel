@@ -71,8 +71,11 @@ def test_device_rejects_invalid_operations(device: gpu.Device) -> None:
 def test_shared_device_submissions(device: gpu.Device) -> None:
     source = np.arange(91, dtype=np.uint8).reshape((7, 13))
     frame = device.upload(source)
+    shared = levels.apply(frame, black=5)
+    expected = levels.apply(source, black=5)
 
     def mapped(black: int) -> None:
+        np.testing.assert_array_equal(device.download(shared), expected)
         actual = device.download(levels.apply(frame, black=black))
         np.testing.assert_array_equal(actual, levels.apply(source, black=black))
 
