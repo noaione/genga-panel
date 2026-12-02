@@ -1,7 +1,7 @@
 """
-genga
-~~~~~
-A collection of library for processing manga pages
+genga_panel
+~~~~~~~~~~~
+Tools for processing manga pages.
 
 :copyright: (c) 2026-present serik.at collective & anon
 :license: MPL 2.0, see LICENSE for more details.
@@ -9,8 +9,6 @@ A collection of library for processing manga pages
 
 from __future__ import annotations
 
-from genga._genga import __version__
+from ._genga_panel import __version__
 
-__all__ = [
-    "__version__"
-]
+__all__ = ["__version__"]

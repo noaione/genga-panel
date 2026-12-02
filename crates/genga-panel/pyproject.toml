@@ -1,5 +1,5 @@
 [project]
-name = "genga"
+name = "genga-panel"
 description = "A collection of library for processing manga pages"
 authors = [
     {name = "noaione", email = "noaione@n4o.xyz"},
@@ -64,7 +64,7 @@ build-backend = "maturin"
 
 [tool.maturin]
 python-source = "src-maturin"
-module-name = "genga._genga"
+module-name = "genga_panel._genga_panel"
 bindings = "pyo3"
 
 [tool.pytest.ini_options]
@@ -137,7 +137,7 @@ ignore-decorators = ["typing.overload"]
 combine-as-imports = false
 split-on-trailing-comma = true
 required-imports = ["from __future__ import annotations"]
-known-first-party = ["tests", "genga"]
+known-first-party = ["tests", "genga_panel"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 
 [tool.ruff.lint.per-file-ignores]

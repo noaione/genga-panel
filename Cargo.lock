@@ -236,7 +236,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "genga"
+name = "genga-panel"
 version = "0.0.1"
 dependencies = [
  "mangacolor",

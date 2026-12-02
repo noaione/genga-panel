@@ -1,5 +1,5 @@
 [package]
-name = "genga"
+name = "genga-panel"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -18,5 +18,5 @@ mangaspreads = { path = "../mangaspreads" }
 mangacolor = { path = "../mangacolor" }
 
 [lib]
-name = "_genga"
+name = "_genga_panel"
 crate-type = ["cdylib"]
