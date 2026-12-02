@@ -1,0 +1,22 @@
+[package]
+name = "genga"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A collection of library for processing manga pages"
+
+[dependencies]
+pyo3.workspace = true
+
+nimages.workspace = true
+mangaspreads = { path = "../mangaspreads" }
+mangacolor = { path = "../mangacolor" }
+
+[lib]
+name = "_genga"
+crate-type = ["cdylib"]

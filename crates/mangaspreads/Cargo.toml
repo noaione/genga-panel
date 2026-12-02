@@ -1,0 +1,21 @@
+[package]
+name = "mangaspreads"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Detect seamless manga spreads image"
+
+[dependencies]
+
+[dev-dependencies]
+criterion.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "detect"
+harness = false

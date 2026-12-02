@@ -1,0 +1,11 @@
+{
+    "editor.insertSpaces": true,
+    "[rust]": {
+        "editor.formatOnSave": true,
+        "editor.tabSize": 4
+    },
+    "python.analysis.ignore": [
+        "**/site-packages/**",
+        "third_party/**/*"
+    ],
+}
