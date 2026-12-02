@@ -1,7 +1,7 @@
 //! Pillow's 8-bit resize (BOX / BILINEAR) and the colour conversions around it,
 //! reproduced with the same fixed-point arithmetic so results match bit for bit.
 
-use crate::simd;
+use crate::simd::dispatch_kernel;
 
 const PRECISION_BITS: u32 = 22;
 
@@ -117,14 +117,28 @@ fn horizontal(
             })
         })
         .collect();
-    let mut acc = vec![0i32; nc];
-    simd::dispatch(|| {
+    horizontal_pass(&mut out, src, sw, c, rows, &start, &weights);
+    out
+}
+
+dispatch_kernel! {
+    fn horizontal_pass(
+        out: &mut [u8],
+        src: &[u8],
+        sw: usize,
+        c: usize,
+        rows: std::ops::Range<usize>,
+        start: &[usize],
+        weights: &[i32],
+    ) {
+        let nc = start.len();
+        let mut acc = vec![0i32; nc];
         for (dst, r) in out.chunks_exact_mut(nc * c).zip(rows) {
             let row = &src[r * sw * c..(r + 1) * sw * c];
             for ch in 0..c {
                 acc.fill(1i32 << (PRECISION_BITS - 1));
                 for (i, wi) in weights.chunks_exact(nc).enumerate() {
-                    for ((a, &x0), &w) in acc.iter_mut().zip(&start).zip(wi) {
+                    for ((a, &x0), &w) in acc.iter_mut().zip(start).zip(wi) {
                         // zero-weight padding taps may point past the row: clamp the read
                         let px = row.get((x0 + i) * c + ch).copied().unwrap_or(0);
                         *a += px as i32 * w;
@@ -135,15 +149,14 @@ fn horizontal(
                 }
             }
         }
-    });
-    out
+    }
 }
 
-/// Vertical pass over `stride` interleaved values per row; `first` is the source row of `src[0]`.
-fn vertical(src: &[u8], stride: usize, first: usize, v: &Coeffs, oh: usize) -> Vec<u8> {
-    let mut res = vec![0u8; oh * stride];
-    let mut acc = vec![0i32; stride];
-    simd::dispatch(|| {
+dispatch_kernel! {
+    // Vertical pass over `stride` interleaved values per row, starting at source row `first`.
+    fn vertical(src: &[u8], stride: usize, first: usize, v: &Coeffs, oh: usize) -> Vec<u8> {
+        let mut res = vec![0u8; oh * stride];
+        let mut acc = vec![0i32; stride];
         for (y, dst) in res.chunks_exact_mut(stride).enumerate() {
             let (ymin, n) = v.bounds[y];
             acc.fill(1i32 << (PRECISION_BITS - 1));
@@ -157,8 +170,8 @@ fn vertical(src: &[u8], stride: usize, first: usize, v: &Coeffs, oh: usize) -> V
                 *d = clip8(a);
             }
         }
-    });
-    res
+        res
+    }
 }
 
 /// A borrowed 8-bit image: `channels` interleaved values per pixel, row-major.

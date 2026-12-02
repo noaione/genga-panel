@@ -1,6 +1,6 @@
 //! scipy.ndimage.gaussian_filter1d(mode="mirror", truncate=4.0) on a single float32 line.
 
-use crate::simd;
+use crate::simd::dispatch_kernel;
 
 fn kernel(sigma: f64) -> Vec<f64> {
     let radius = (4.0 * sigma + 0.5) as i64;
@@ -49,17 +49,22 @@ impl Gaussian {
         // taps outermost, outputs innermost: every output keeps its serial summation order,
         // and the inner loop is a plain element-wise pass the compiler can vectorize
         let mut acc: Vec<f64> = ext[r..r + out.len()].iter().map(|&c| c * w[r]).collect();
-        simd::dispatch(|| {
-            for j in 1..=r {
-                let (lo, hi) = (&ext[r - j..], &ext[r + j..]);
-                let wj = w[r + j];
-                for (i, a) in acc.iter_mut().enumerate() {
-                    *a += (lo[i] + hi[i]) * wj;
-                }
-            }
-        });
+        accumulate(w, &ext, &mut acc);
         for (o, a) in out.iter_mut().zip(&acc) {
             *o = *a as f32;
+        }
+    }
+}
+
+dispatch_kernel! {
+    fn accumulate(weights: &[f64], ext: &[f64], acc: &mut [f64]) {
+        let r = weights.len() / 2;
+        for j in 1..=r {
+            let (lo, hi) = (&ext[r - j..r - j + acc.len()], &ext[r + j..r + j + acc.len()]);
+            let weight = weights[r + j];
+            for ((value, &lo), &hi) in acc.iter_mut().zip(lo).zip(hi) {
+                *value += (lo + hi) * weight;
+            }
         }
     }
 }
