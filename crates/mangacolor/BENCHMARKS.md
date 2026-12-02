@@ -53,11 +53,9 @@ tiling):
 
 ```sh
 MANGACOLOR_BENCH_SIZES=1024,2048 cargo bench -p mangacolor --bench detect
-MANGACOLOR_BENCH_IMAGES="I:/Manga/samples;I:/Manga/page.png" \
-  cargo bench -p mangacolor --bench detect -- images
 ```
 
-The benchmark measures `detect_ogsov` / `detect_ogsox`: the one-pass
+Both models run on generated RGB canvases. The benchmark measures the one-pass
 de-interleave into reusable planes (NEON structure loads on aarch64) plus the
 model's own kernels.  That is the cost yosh pays per decoded page.
 

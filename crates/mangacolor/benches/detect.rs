@@ -2,21 +2,16 @@
 //!
 //! Latency covers the whole interleaved-input entry point (`detect_ogsov` /
 //! `detect_ogsox`): the one-pass de-interleave into reusable planes plus the
-//! model's own kernels.  Image decode and synthetic-canvas creation happen
-//! before the timed loops.
+//! model's own kernels. Synthetic canvases are generated before the timed loops.
 //!
-//! Weights must be embedded at build time (see the crate's build.rs).  Sizes
-//! are read from `MANGACOLOR_BENCH_SIZES` (default `256,1024`) and real images
-//! from `MANGACOLOR_BENCH_IMAGES` (a path list); without images only the
-//! synthetic canvases run.
+//! Weights must be embedded at build time (see the crate's build.rs). Sizes
+//! are read from `MANGACOLOR_BENCH_SIZES` (default `256,1024`).
 
-use std::collections::HashSet;
 use std::hint::black_box;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use image::GenericImageView;
 
 struct Canvas {
     name: String,
@@ -185,110 +180,9 @@ fn bench_synthetic(c: &mut Criterion) {
     });
 }
 
-fn configured_image_roots() -> Vec<PathBuf> {
-    std::env::var_os("MANGACOLOR_BENCH_IMAGES")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default()
-}
-
-fn collect_files(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_file() {
-        out.push(path.to_owned());
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(path) else {
-        eprintln!("Skipping unreadable benchmark path: {}", path.display());
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(&path, out);
-        } else if path.is_file() {
-            out.push(path);
-        }
-    }
-}
-
-fn load_images() -> Vec<Canvas> {
-    let mut files = Vec::new();
-    for root in configured_image_roots() {
-        collect_files(&root, &mut files);
-    }
-    files.sort();
-
-    let mut names = HashSet::new();
-    let mut images = Vec::new();
-    for path in files {
-        let Ok(img) = image::open(&path) else {
-            continue;
-        };
-        let (width, height) = img.dimensions();
-        if width.saturating_mul(height) <= 17 {
-            eprintln!("Skipping tiny image: {}", path.display());
-            continue;
-        }
-        let base = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("image")
-            .to_owned();
-        let mut name = base.clone();
-        let mut suffix = 2;
-        while !names.insert(name.clone()) {
-            name = format!("{base}_{suffix}");
-            suffix += 1;
-        }
-        images.push(Canvas {
-            name,
-            width: width as usize,
-            height: height as usize,
-            rgb: img.into_rgb8().into_raw(),
-        });
-    }
-    images
-}
-
-fn bench_model_images<F>(c: &mut Criterion, model: &str, images: &[Canvas], detect: F)
-where
-    F: Fn(&[u8], usize, usize) -> f64,
-{
-    let mut group = c.benchmark_group(format!("images/{model}"));
-    for image in images {
-        group.throughput(Throughput::Elements((image.width * image.height) as u64));
-        let id = BenchmarkId::new(
-            image.name.clone(),
-            format!("{}x{}", image.width, image.height),
-        );
-        group.bench_with_input(id, image, |b, image| {
-            b.iter(|| black_box(detect(black_box(&image.rgb), image.width, image.height)));
-        });
-    }
-    group.finish();
-}
-
-fn bench_images(c: &mut Criterion) {
-    let images = load_images();
-    if images.is_empty() {
-        eprintln!("No real images configured; set MANGACOLOR_BENCH_IMAGES to files/directories");
-        return;
-    }
-    require_weights();
-    bench_model_images(c, "ogsov", &images, |rgb, width, height| {
-        mangacolor::detect_ogsov(rgb, width, height, 3)
-            .expect("ogsov")
-            .score as f64
-    });
-    bench_model_images(c, "ogsox", &images, |rgb, width, height| {
-        mangacolor::detect_ogsox(rgb, width, height, 3)
-            .expect("ogsox")
-            .score as f64
-    });
-}
-
 criterion_group! {
     name = benches;
     config = main_config();
-    targets = bench_synthetic, bench_images
+    targets = bench_synthetic
 }
 criterion_main!(benches);
