@@ -24,3 +24,29 @@ Use `spreads.edge_features` and `spreads.detect_from_features` to process large
 books without retaining every page's pixels. To read pickled features or a
 page-keyed cache from the original `mangaspreads`, pass the open binary file to
 `spreads.load_features`.
+
+## Image analysis and filters
+
+```python
+from genga_panel import deblur, gray_shades, levels, peaks, posterize
+
+stats = peaks.analyze(page)
+leveled = levels.apply(page, stats=stats, auto_gamma=True)
+shades = gray_shades.analyze(leveled)
+reduced = posterize.apply(leveled, shades=shades, method=1)
+sharp = deblur.apply(leveled, method=1)
+```
+
+Pass a Gray buffer shaped `(height, width)` or `(height, width, 1)`, an RGB
+buffer shaped `(height, width, 3)`, or a tuple of three YUV plane buffers.
+`uint8` implies 8-bit samples. Pass `bit_depth=9` through `bit_depth=16` for
+`uint16` buffers. Levels also supports float32 Gray and RGB, and deblur
+supports float32 in all three layouts. Filters return read-only memoryviews
+with the input shape and sample type, or a tuple of views for YUV.
+
+Use `peaks.resolve_book(stats)` on per-page `peaks.analyze` results for
+book-wide fallback. Each corrected copy reports
+`book_peak_used` and `level_eligible`. Apply levels only to eligible pages
+when using book fallback. Pass `bits=4` to `posterize.apply` for fixed depth,
+or pass gray shades to infer the depth. Method 0 uses evenly spaced levels
+and method 1 fits them to the input histogram.

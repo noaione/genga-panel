@@ -32,11 +32,13 @@
 
 ## Integration plan
 
-Expose `genga_panel.spreads`, `genga_panel.color`, and `genga_panel.nimages`
-through the extension. Validate and copy Python buffers into owned storage before
-detaching for computation. Ship stubs and verify the installed wheel on regular
-and free-threaded CPython. Keep separate builds for the `abi3-py312` and
-`abi3t-py315` wheels and use a version-specific build for CPython 3.14t.
+Expose functions through `genga_panel.spreads`, `genga_panel.color`,
+`genga_panel.peaks`, `genga_panel.gray_shades`, `genga_panel.levels`,
+`genga_panel.posterize`, and `genga_panel.deblur`. Copy validated Python
+buffers into owned storage before detaching for computation. Ship stubs and
+verify the installed wheel on regular and free-threaded CPython. Build the
+`abi3-py312` and `abi3t-py315` wheels separately and use a version-specific
+build for CPython 3.14t.
 
 ### Spread detection
 
@@ -77,6 +79,7 @@ and free-threaded CPython. Keep separate builds for the `abi3-py312` and
   between Python operations in place of VapourSynth frame properties.
 - Port `PeakStats` with its height and prominence thresholds, white-peak
   controls, median filtering, and book-wide fallback with eligibility flags.
+  Resolve book-wide peaks from existing `PeakStats` and return corrected copies.
   Port `PeakGrayShades` with values and percentages. Preserve native sample
   units and the source's luma conversion and median behavior.
 - Port `Levels` with fixed or peak-derived endpoints, peak offset, and

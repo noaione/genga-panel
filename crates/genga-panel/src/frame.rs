@@ -1,0 +1,258 @@
+use std::mem::size_of_val;
+use std::slice;
+
+use nimages::histogram::Histogram;
+use pyo3::buffer::PyUntypedBuffer;
+use pyo3::exceptions::{PyMemoryError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyMemoryView, PyTuple};
+
+use crate::pixels::Shape;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    U8,
+    U16(u8),
+    F32,
+}
+
+impl Format {
+    pub(crate) fn depth(self) -> Option<u8> {
+        match self {
+            Self::U8 => Some(8),
+            Self::U16(depth) => Some(depth),
+            Self::F32 => None,
+        }
+    }
+
+    pub(crate) fn integer_depth(self) -> PyResult<u8> {
+        self.depth()
+            .ok_or_else(|| PyTypeError::new_err("expected integer samples"))
+    }
+}
+
+pub(crate) fn max_sample(depth: u8) -> u16 {
+    (u16::MAX) >> (16 - depth)
+}
+
+pub(crate) enum Samples {
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    F32(Vec<f32>),
+}
+
+pub(crate) struct Plane {
+    pub(crate) shape: Shape,
+    pub(crate) samples: Samples,
+}
+
+impl Plane {
+    fn read(
+        object: &Bound<'_, PyAny>,
+        channels: &[usize],
+        bit_depth: Option<u8>,
+        allow_float: bool,
+    ) -> PyResult<(Self, Format)> {
+        let buffer = PyUntypedBuffer::get(object)
+            .map_err(|_| PyTypeError::new_err("expected a decoded image buffer"))?;
+        let shape = Shape::read(&buffer, channels)?;
+        let py = object.py();
+        let (samples, format) = if let Ok(buffer) = buffer.as_typed::<u8>() {
+            if bit_depth.is_some_and(|depth| depth != 8) {
+                return Err(PyValueError::new_err("uint8 buffers require bit_depth=8"));
+            }
+            (Samples::U8(buffer.to_vec(py)?), Format::U8)
+        } else if let Ok(buffer) = buffer.as_typed::<u16>() {
+            let Some(depth @ 9..=16) = bit_depth else {
+                return Err(PyValueError::new_err(
+                    "uint16 buffers require bit_depth between 9 and 16",
+                ));
+            };
+            (Samples::U16(buffer.to_vec(py)?), Format::U16(depth))
+        } else if let (true, Ok(buffer)) = (allow_float, buffer.as_typed::<f32>()) {
+            if bit_depth.is_some() {
+                return Err(PyValueError::new_err("omit bit_depth for float32 buffers"));
+            }
+            (Samples::F32(buffer.to_vec(py)?), Format::F32)
+        } else {
+            return Err(PyTypeError::new_err(if allow_float {
+                "expected a native-endian uint8, uint16, or float32 buffer"
+            } else {
+                "expected a native-endian uint8 or uint16 buffer"
+            }));
+        };
+        Ok((Self { shape, samples }, format))
+    }
+
+    fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        let (bytes, code) = match &self.samples {
+            Samples::U8(samples) => (samples.as_slice(), "B"),
+            Samples::U16(samples) => (u16_bytes(samples), "H"),
+            Samples::F32(samples) => (f32_bytes(samples), "f"),
+        };
+        let owner = PyBytes::new(py, bytes);
+        PyMemoryView::from(owner.as_any())?.call_method1("cast", (code, self.shape.dimensions()))
+    }
+}
+
+fn u16_bytes(samples: &[u16]) -> &[u8] {
+    // SAFETY: initialized u16 samples have no padding and the slice keeps them alive.
+    unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
+}
+
+fn f32_bytes(samples: &[f32]) -> &[u8] {
+    // SAFETY: initialized f32 samples have no padding and the slice keeps them alive.
+    unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
+}
+
+enum Planes {
+    Packed(Plane),
+    Yuv([Plane; 3]),
+}
+
+pub(crate) struct Frame {
+    planes: Planes,
+    pub(crate) format: Format,
+}
+
+impl Frame {
+    pub(crate) fn read(
+        image: &Bound<'_, PyAny>,
+        bit_depth: Option<u8>,
+        allow_float: bool,
+    ) -> PyResult<Self> {
+        let (planes, format) = if let Ok(tuple) = image.cast::<PyTuple>() {
+            let (y, u, v): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
+                tuple.extract()?;
+            let (y, format) = Plane::read(&y, &[1], bit_depth, allow_float)?;
+            let (u, u_format) = Plane::read(&u, &[1], bit_depth, allow_float)?;
+            let (v, v_format) = Plane::read(&v, &[1], bit_depth, allow_float)?;
+            if format != u_format || format != v_format {
+                return Err(PyValueError::new_err(
+                    "YUV planes must have the same sample format",
+                ));
+            }
+            if (u.shape.width, u.shape.height) != (v.shape.width, v.shape.height)
+                || u.shape.width > y.shape.width
+                || u.shape.height > y.shape.height
+            {
+                return Err(PyValueError::new_err(
+                    "YUV chroma planes must have matching dimensions within luma dimensions",
+                ));
+            }
+            (Planes::Yuv([y, u, v]), format)
+        } else {
+            let (plane, format) = Plane::read(image, &[1, 3], bit_depth, allow_float)?;
+            (Planes::Packed(plane), format)
+        };
+        Ok(Self { planes, format })
+    }
+
+    pub(crate) fn is_yuv(&self) -> bool {
+        matches!(self.planes, Planes::Yuv(_))
+    }
+
+    pub(crate) fn luma_source(&self) -> &Plane {
+        match &self.planes {
+            Planes::Packed(plane) | Planes::Yuv([plane, ..]) => plane,
+        }
+    }
+
+    pub(crate) fn planes_mut(&mut self) -> &mut [Plane] {
+        match &mut self.planes {
+            Planes::Packed(plane) => slice::from_mut(plane),
+            Planes::Yuv(planes) => planes,
+        }
+    }
+
+    pub(crate) fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        match self.planes {
+            Planes::Packed(plane) => plane.into_python(py),
+            Planes::Yuv([y, u, v]) => {
+                let planes = [y.into_python(py)?, u.into_python(py)?, v.into_python(py)?];
+                PyTuple::new(py, planes).map(Bound::into_any)
+            }
+        }
+    }
+
+    pub(crate) fn histogram(&self, median_filter: bool) -> PyResult<Histogram> {
+        let depth = self.format.integer_depth()?;
+        let max = max_sample(depth);
+        let plane = self.luma_source();
+        let Shape { width, height, .. } = plane.shape;
+        let channels = plane.shape.channels();
+
+        let histogram = match &plane.samples {
+            Samples::U8(samples) if channels == 1 && !median_filter => {
+                Histogram::from_plane(samples, width, width, height)
+            }
+            Samples::U16(samples) if channels == 1 && !median_filter => {
+                Histogram::from_u16_plane(u16_bytes(samples), width * 2, width, height, max)
+            }
+            Samples::U8(samples) => count_luma(width, height, max, median_filter, |index| {
+                if channels == 1 {
+                    u16::from(samples[index])
+                } else {
+                    let index = index * 3;
+                    u16::from(nimages::luma::luma(
+                        samples[index],
+                        samples[index + 1],
+                        samples[index + 2],
+                    ))
+                }
+            }),
+            Samples::U16(samples) => count_luma(width, height, max, median_filter, |index| {
+                if channels == 1 {
+                    samples[index]
+                } else {
+                    let index = index * 3;
+                    nimages::luma::luma_u16(samples[index], samples[index + 1], samples[index + 2])
+                }
+            }),
+            Samples::F32(_) => return Err(PyTypeError::new_err("expected integer samples")),
+        };
+        histogram.ok_or_else(|| PyMemoryError::new_err("could not allocate the image histogram"))
+    }
+
+    pub(crate) fn map_u8(&mut self, table: &[u8; 256]) {
+        for plane in self.planes_mut() {
+            if let Samples::U8(samples) = &mut plane.samples {
+                for sample in samples {
+                    *sample = table[usize::from(*sample)];
+                }
+            }
+        }
+    }
+
+    pub(crate) fn map_u16(&mut self, table: &[u16]) {
+        let max = table.len() - 1;
+        for plane in self.planes_mut() {
+            if let Samples::U16(samples) = &mut plane.samples {
+                for sample in samples {
+                    *sample = table[usize::from(*sample).min(max)];
+                }
+            }
+        }
+    }
+}
+
+fn count_luma(
+    width: usize,
+    height: usize,
+    max: u16,
+    median_filter: bool,
+    sample: impl Fn(usize) -> u16,
+) -> Option<Histogram> {
+    if median_filter {
+        return nimages::median::histogram(width, height, max, |x, y| sample(y * width + x));
+    }
+    let pixels = width * height;
+    let bins = usize::from(max) + 1;
+    let mut counts = Vec::new();
+    counts.try_reserve_exact(bins).ok()?;
+    counts.resize(bins, 0);
+    for index in 0..pixels {
+        counts[usize::from(sample(index).min(max))] += 1;
+    }
+    Histogram::from_counts_for_range(counts, pixels as u64, max)
+}

@@ -12,3 +12,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Reuse cached edge features, including caches from `mangaspreads`.
 - Classify decoded RGB and RGBA pages with OGSOV and OGSOX through
   `genga_panel.color`.
+- Find page and book peaks with `genga_panel.peaks` and analyze gray shades with
+  `genga_panel.gray_shades`.
+- Adjust levels, posterize, and deblur decoded pages with `genga_panel.levels`,
+  `genga_panel.posterize`, and `genga_panel.deblur`.

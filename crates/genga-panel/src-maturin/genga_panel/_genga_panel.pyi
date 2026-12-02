@@ -6,7 +6,9 @@ The source is licensed under MPL 2.0.
 
 from __future__ import annotations
 
-from collections.abc import Buffer, Mapping, Sequence
+from collections.abc import Buffer, Iterable, Mapping, Sequence
+
+from ._frame import FilteredFrame, Frame
 
 __version__: str
 EDGE_BAND: int
@@ -113,3 +115,94 @@ def ogsov_available() -> bool: ...
 def ogsox_available() -> bool: ...
 def detect_ogsov(image: Buffer) -> OgsovPrediction: ...
 def detect_ogsox(image: Buffer) -> OgsoxPrediction: ...
+
+class PeakOptions:
+    def __init__(
+        self,
+        *,
+        upper_limit: int = 64,
+        median_filter: bool = True,
+        peak_percentage: float | None = 0.25,
+        peak_prominence: float | None = None,
+        skip_white: bool = False,
+    ) -> None: ...
+    @property
+    def upper_limit(self) -> int: ...
+    @property
+    def median_filter(self) -> bool: ...
+    @property
+    def peak_percentage(self) -> float | None: ...
+    @property
+    def peak_prominence(self) -> float | None: ...
+    @property
+    def skip_white(self) -> bool: ...
+
+class PeakStats:
+    @property
+    def black(self) -> int: ...
+    @property
+    def white(self) -> int: ...
+    @property
+    def black_found(self) -> bool: ...
+    @property
+    def white_found(self) -> bool: ...
+    @property
+    def darkest_gray(self) -> int: ...
+    @property
+    def bit_depth(self) -> int: ...
+    @property
+    def book_peak_used(self) -> bool: ...
+    @property
+    def level_eligible(self) -> bool | None: ...
+
+class GrayShade:
+    @property
+    def shade(self) -> int: ...
+    @property
+    def count(self) -> int: ...
+    @property
+    def percentage(self) -> float: ...
+
+class GrayShades:
+    @property
+    def bit_depth(self) -> int: ...
+    @property
+    def shades(self) -> list[GrayShade]: ...
+    def __len__(self) -> int: ...
+
+def analyze_peaks(image: Frame, *, bit_depth: int | None = None, options: PeakOptions | None = None) -> PeakStats: ...
+def resolve_book_peaks(
+    stats: Iterable[PeakStats],
+    *,
+    levelling_lower_limit: int = 8,
+    levelling_upper_limit: int = 55,
+    book_peak_tolerance: int = 6,
+    peak_offset: int = 0,
+) -> list[PeakStats]: ...
+def analyze_gray_shades(image: Frame, *, bit_depth: int | None = None, threshold: float = 0.01) -> GrayShades: ...
+def apply_levels(
+    image: Frame,
+    bit_depth: int | None,
+    endpoints: tuple[float | None, float | None],
+    gamma: float,
+    peak_offset: int,
+    auto_gamma: bool,
+    stats: PeakStats | None,
+) -> FilteredFrame: ...
+def apply_posterize(
+    image: Frame,
+    *,
+    bits: int | None = None,
+    method: int = 0,
+    shades: GrayShades | None = None,
+    bit_depth: int | None = None,
+) -> FilteredFrame: ...
+def apply_deblur(
+    image: Frame,
+    bit_depth: int | None,
+    method: int,
+    radius: float,
+    strength: float | None,
+    iterations: int,
+    mask: tuple[float, float],
+) -> FilteredFrame: ...
