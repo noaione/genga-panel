@@ -17,6 +17,9 @@ keywords = ["image", "color-detection", "spreads-detection", "image-manipulation
 categories = ["multimedia::images"]
 
 [workspace.dependencies]
+# Errors
+thiserror = "2"
+
 # Python bridge
 pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 

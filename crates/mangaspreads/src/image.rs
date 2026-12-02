@@ -1,5 +1,3 @@
-use std::fmt;
-
 /// Pixel layout of a decoded 8-bit page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channels {
@@ -18,27 +16,18 @@ impl Channels {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// Zero-sized image, or a buffer that doesn't match width x height x channels.
+    #[error("invalid image: {0}")]
     InvalidImage(String),
     /// A forced pair that isn't two consecutive page numbers.
+    #[error("pair {0}-{1} is not two consecutive pages")]
     NotConsecutive(u64, u64),
     /// The same page number was given twice.
+    #[error("page {0} given more than once")]
     DuplicatePage(u64),
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::InvalidImage(msg) => write!(f, "invalid image: {msg}"),
-            Error::NotConsecutive(a, b) => write!(f, "pair {a}-{b} is not two consecutive pages"),
-            Error::DuplicatePage(n) => write!(f, "page {n} given more than once"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Borrowed, row-major, interleaved 8-bit pixels.
 #[derive(Clone, Copy, Debug)]

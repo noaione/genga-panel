@@ -12,6 +12,7 @@ description = "A collection of library for processing manga pages"
 
 [dependencies]
 pyo3.workspace = true
+thiserror.workspace = true
 
 nimages.workspace = true
 mangaspreads = { path = "../mangaspreads" }

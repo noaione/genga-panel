@@ -10,9 +10,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "CPU manga colour-page detection: OGSOV (colourfulness histogram + five MLPs) and OGSOX (512² tiling + five attention heads)"
 
-# No runtime dependencies: the models are plain float32 parameters decoded from
-# generated assets, and every kernel is hand-written (SIMD intrinsics included).
 [dependencies]
+thiserror.workspace = true
 
 [build-dependencies]
 # The build script converts the checked-out weights into the embedded model
