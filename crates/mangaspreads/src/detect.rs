@@ -126,7 +126,7 @@ pub fn detect_from_features(
     let mut forced: BTreeSet<(u64, u64)> = BTreeSet::new();
     for &(x, y) in &opts.pairs {
         let (a, b) = (x.min(y), x.max(y));
-        if b != a + 1 {
+        if a.checked_add(1) != Some(b) {
             return Err(Error::NotConsecutive(a, b));
         }
         if pages.contains_key(&a) && pages.contains_key(&b) {
@@ -161,7 +161,7 @@ pub fn detect_from_features(
             portrait.iter().enumerate().map(|(i, &n)| (n, i)).collect();
 
         for &a in &usable {
-            let b = a + 1;
+            let Some(b) = a.checked_add(1) else { continue };
             if feat(b).is_none() || forced_pages.contains(&a) || forced_pages.contains(&b) {
                 continue;
             }

@@ -6,4 +6,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet!
+### Added
+
+- Detect spreads and score seams from decoded pages with `genga_panel.spreads`.
+  Reuse cached edge features, including caches from `mangaspreads`.
+- Classify decoded RGB and RGBA pages with OGSOV and OGSOX through
+  `genga_panel.color`.

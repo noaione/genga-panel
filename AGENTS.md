@@ -32,9 +32,8 @@
 
 ## Integration plan
 
-The wheel currently exports `__version__`. Implement the public modules
-`genga_panel.spreads`, `genga_panel.color`, and `genga_panel.nimages` through
-that extension. Validate and copy Python buffers into owned storage before
+Expose `genga_panel.spreads`, `genga_panel.color`, and `genga_panel.nimages`
+through the extension. Validate and copy Python buffers into owned storage before
 detaching for computation. Ship stubs and verify the installed wheel on regular
 and free-threaded CPython. Keep separate builds for the `abi3-py312` and
 `abi3t-py315` wheels and use a version-specific build for CPython 3.14t.
@@ -49,7 +48,8 @@ and free-threaded CPython. Keep separate builds for the `abi3-py312` and
   Preserve page numbers, threshold defaults, RTL, forced pairs, threads,
   and skipping unavailable features represented by `None`. Preserve
   the little-endian float32 edge-band format and support loading existing
-  pickled `EdgeFeatures` through the old module path.
+  pickled `EdgeFeatures` through the old module path using
+  `genga_panel.spreads.load_features`.
 - Keep the `std::arch` seam reducer with ARM64 NEON, runtime x86-64 AVX2,
   and a scalar fallback. Preserve the order of float32 lane and tail
   reductions because rounding can change which trim or shift wins. Preserve

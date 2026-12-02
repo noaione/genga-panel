@@ -9,6 +9,7 @@ Tools for processing manga pages.
 
 from __future__ import annotations
 
+from . import color, spreads
 from ._genga_panel import __version__
 
-__all__ = ["__version__"]
+__all__ = ["__version__", "color", "spreads"]
