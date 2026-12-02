@@ -49,6 +49,7 @@ class EdgeFeatures:
         """Little-endian float32, column-major (`EDGE_BAND` columns of `WORK_H` rows)."""
     @property
     def right(self) -> bytes: ...
+    def __getnewargs__(self) -> tuple[int, int, float, bytes, bytes]: ...
 
 class SeamScore:
     is_spread: bool

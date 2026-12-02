@@ -9,7 +9,7 @@ import pytest
 from genga_panel import spreads
 
 
-def test_feature_cache_roundtrip(monkeypatch):
+def test_feature_cache_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
     features = spreads.edge_features(np.full((36, 17), 240, dtype=np.uint8))
     restored = loads(dumps(features))  # ruff: ignore[suspicious-pickle-usage]
     assert (restored.height, restored.width, restored.paper, restored.left, restored.right) == (
@@ -29,9 +29,9 @@ def test_feature_cache_roundtrip(monkeypatch):
 
     EdgeFeatures.__module__ = native.__name__
     EdgeFeatures.__qualname__ = "EdgeFeatures"
-    native.EdgeFeatures = EdgeFeatures
-    package._mangaspreads = native
     with monkeypatch.context() as patch:
+        patch.setattr(native, "EdgeFeatures", EdgeFeatures, raising=False)
+        patch.setattr(package, "_mangaspreads", native, raising=False)
         patch.setitem(sys.modules, package.__name__, package)
         patch.setitem(sys.modules, native.__name__, native)
         cache = dumps({12: EdgeFeatures(), 13: None})
