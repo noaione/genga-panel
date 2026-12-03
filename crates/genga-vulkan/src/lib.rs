@@ -1,5 +1,7 @@
 //! Headless Vulkan runtime for keeping decoded pages resident between filters.
 
+mod deblur;
+mod histogram;
 mod runtime;
 
 use std::sync::Arc;
@@ -23,6 +25,12 @@ pub enum Error {
     PlaneLimit,
     #[error("the plane belongs to a different Vulkan device")]
     WrongDevice,
+    #[error("unsupported Vulkan sample format")]
+    SampleFormat,
+    #[error("RGB samples must be within the deblur sample range")]
+    DeblurSampleRange,
+    #[error("{0}")]
+    DeblurParameters(&'static str),
     #[error("the lookup table is empty or contains values outside the sample format")]
     InvalidTable,
     #[error("the Vulkan command pool is unavailable after a previous failure")]
@@ -47,7 +55,7 @@ impl Device {
         &self.0.core.name
     }
 
-    /// Upload a tightly packed plane of one- or two-byte little-endian samples.
+    /// Upload a tightly packed plane of one-, two-, or four-byte little-endian samples.
     pub fn upload(
         &self,
         data: &[u8],
@@ -110,10 +118,10 @@ impl Device {
         let Some(first) = planes.first() else {
             return Err(Error::InvalidPlane);
         };
-        let max = if first.layout.sample_bytes == 1 {
-            255
-        } else {
-            65_535
+        let max = match first.layout.sample_bytes {
+            1 => 255,
+            2 => 65_535,
+            _ => return Err(Error::SampleFormat),
         };
         if table.is_empty()
             || table.len() > max + 1
@@ -155,11 +163,11 @@ impl Plane {
 #[derive(Clone, Copy)]
 struct Layout {
     width: u32,
+    height: u32,
     pitch: u32,
     row_bytes: u32,
     sample_bytes: u32,
     size: u64,
-    units: u32,
 }
 
 impl Layout {
@@ -168,7 +176,7 @@ impl Layout {
             u32::try_from(width).map_err(|_| Error::InvalidPlane)?,
             u32::try_from(height).map_err(|_| Error::InvalidPlane)?,
         );
-        if width == 0 || height == 0 || !(1..=2).contains(&sample_bytes) {
+        if width == 0 || height == 0 || !matches!(sample_bytes, 1 | 2 | 4) {
             return Err(Error::InvalidPlane);
         }
         let row_bytes = width.checked_mul(sample_bytes).ok_or(Error::PlaneLimit)?;
@@ -178,19 +186,25 @@ impl Layout {
         if size > u64::from(core.max_storage_size) || size > isize::MAX as u64 {
             return Err(Error::PlaneLimit);
         }
-        let units = width.div_ceil(4) * height;
         Ok(Self {
             width,
+            height,
             pitch,
             row_bytes,
             sample_bytes,
             size,
-            units,
         })
     }
 
+    fn pixel_width(self, channels: u32) -> Result<u32> {
+        if !matches!(channels, 1 | 3) || !self.width.is_multiple_of(channels) {
+            return Err(Error::InvalidPlane);
+        }
+        Ok(self.width / channels)
+    }
+
     fn packed_size(self) -> usize {
-        (self.size as usize / self.pitch as usize) * self.row_bytes as usize
+        self.height as usize * self.row_bytes as usize
     }
 
     fn unpack(self, padded: &[u8]) -> Vec<u8> {
@@ -208,28 +222,5 @@ impl Layout {
         padded
             .chunks_exact(self.pitch as usize)
             .map(move |row| &row[..self.row_bytes as usize])
-    }
-
-    fn dispatch(self, table_length: u32) -> ([u8; 32], u32) {
-        const WORKGROUP: u32 = 64;
-        let groups = self.units.div_ceil(WORKGROUP).min(65_535);
-        let fields = [
-            self.units,
-            groups * WORKGROUP,
-            self.width.div_ceil(4),
-            self.width,
-            self.pitch,
-            self.pitch,
-            table_length,
-            self.sample_bytes,
-        ];
-        (
-            fields
-                .map(u32::to_le_bytes)
-                .as_flattened()
-                .try_into()
-                .expect("eight words"),
-            groups,
-        )
     }
 }

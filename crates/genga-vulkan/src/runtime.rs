@@ -201,6 +201,38 @@ impl Buffer {
         )
     }
 
+    pub(super) fn scratch(core: &Arc<Core>, size: u64) -> Result<Self> {
+        if size > u64::from(core.max_storage_size) {
+            return Err(Error::PlaneLimit);
+        }
+        Self::new(
+            core,
+            size,
+            Usage::STORAGE_BUFFER | Usage::TRANSFER_SRC | Usage::TRANSFER_DST,
+            Memory::DEVICE_LOCAL,
+            Memory::empty(),
+        )
+    }
+
+    pub(super) fn words(
+        core: &Arc<Core>,
+        words: impl ExactSizeIterator<Item = u32>,
+    ) -> Result<Self> {
+        let mut buffer = Self::new(
+            core,
+            (words.len() * 4) as u64,
+            Usage::STORAGE_BUFFER,
+            HOST_COHERENT,
+            Memory::empty(),
+        )?;
+        buffer.write(|target| {
+            for (slot, word) in target.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                *slot = word.to_le_bytes();
+            }
+        })?;
+        Ok(buffer)
+    }
+
     pub(super) fn staging(core: &Arc<Core>, size: u64, readback: bool) -> Result<Self> {
         Self::new(
             core,
@@ -341,6 +373,43 @@ impl Buffer {
     }
 }
 
+pub(super) struct Readback {
+    pub(super) target: Buffer,
+    staging: Option<Buffer>,
+}
+
+impl Readback {
+    pub(super) fn new(core: &Arc<Core>, bytes: u64) -> Result<Self> {
+        let target = Buffer::plane(core, bytes)?;
+        let staging = if target.is_direct() {
+            None
+        } else {
+            Some(Buffer::staging(core, bytes, true)?)
+        };
+        Ok(Self { target, staging })
+    }
+
+    pub(super) fn finish(&self, batch: &Batch<'_>) {
+        if let Some(staging) = &self.staging {
+            let device = &batch.pool.core.raw;
+            barrier(
+                device,
+                batch.command,
+                Stage::COMPUTE_SHADER | Stage::TRANSFER,
+                Access::SHADER_WRITE | Access::TRANSFER_WRITE,
+                Stage::TRANSFER,
+                Access::TRANSFER_READ,
+            );
+            copy_buffer(device, batch.command, &self.target, staging);
+        }
+        batch.host_barrier();
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        self.staging.as_ref().unwrap_or(&self.target).read(read)
+    }
+}
+
 struct Mapping<'a> {
     buffer: &'a Buffer,
     ptr: *mut u8,
@@ -403,7 +472,7 @@ impl Commands {
         Ok(commands)
     }
 
-    fn run(&mut self, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+    fn run(&mut self, record: impl FnOnce(vk::CommandBuffer) -> Result<()>) -> Result<()> {
         if self.failed {
             return Err(Error::CommandPool);
         }
@@ -418,7 +487,7 @@ impl Commands {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            record(self.command);
+            record(self.command)?;
             device.end_command_buffer(self.command)?;
             device.reset_fences(&[self.fence])?;
             let commands = [self.command];
@@ -458,7 +527,7 @@ impl Drop for Commands {
     }
 }
 
-struct MapPipeline {
+pub(super) struct Pipeline {
     core: Arc<Core>,
     descriptors: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
@@ -466,8 +535,13 @@ struct MapPipeline {
     pipeline: vk::Pipeline,
 }
 
-impl MapPipeline {
-    fn new(core: &Arc<Core>) -> Result<Self> {
+impl Pipeline {
+    pub(super) fn new(
+        core: &Arc<Core>,
+        shader: &[u8],
+        bindings: u32,
+        push_words: u32,
+    ) -> Result<Self> {
         let mut map = Self {
             core: Arc::clone(core),
             descriptors: vk::DescriptorSetLayout::null(),
@@ -475,19 +549,20 @@ impl MapPipeline {
             shader: vk::ShaderModule::null(),
             pipeline: vk::Pipeline::null(),
         };
-        let code = ash::util::read_spv(&mut Cursor::new(include_bytes!("../shaders/map.spv")))
-            .map_err(Error::Shader)?;
-        let bindings = [0, 1, 2].map(|binding| {
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(binding)
-                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
-        });
+        let code = ash::util::read_spv(&mut Cursor::new(shader)).map_err(Error::Shader)?;
+        let bindings: Vec<_> = (0..bindings)
+            .map(|binding| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(binding)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            })
+            .collect();
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(32)];
-        // SAFETY: the three storage bindings and 32-byte push block match the shader.
+            .size(push_words * 4)];
+        // SAFETY: the caller specifies the interface of the embedded compute shader.
         unsafe {
             map.descriptors = core.raw.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
@@ -527,7 +602,7 @@ impl MapPipeline {
     }
 }
 
-impl Drop for MapPipeline {
+impl Drop for Pipeline {
     fn drop(&mut self) {
         if !self.core.can_destroy() {
             return;
@@ -553,7 +628,7 @@ impl<'a> DescriptorPool<'a> {
     fn new(core: &'a Core, count: u32) -> Result<Self> {
         let sizes = [vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
-            .descriptor_count(count * 3)];
+            .descriptor_count(count * 4)];
         let info = vk::DescriptorPoolCreateInfo::default()
             .max_sets(count)
             .pool_sizes(&sizes);
@@ -575,173 +650,258 @@ impl Drop for DescriptorPool<'_> {
 pub(super) struct Runtime {
     pub(super) core: Arc<Core>,
     commands: Mutex<Commands>,
-    map: MapPipeline,
+    map: Pipeline,
+    pub(super) histogram: Pipeline,
+    pub(super) deblur: crate::deblur::Pipelines,
 }
 
 impl Runtime {
     pub(super) fn new(index: usize) -> Result<Self> {
         let core = Core::new(index)?;
         let commands = Mutex::new(Commands::new(&core)?);
-        let map = MapPipeline::new(&core)?;
+        let map = Pipeline::new(&core, include_bytes!("../shaders/map.spv"), 3, 8)?;
+        let histogram = Pipeline::new(&core, include_bytes!("../shaders/histogram.spv"), 2, 10)?;
+        let deblur = crate::deblur::Pipelines::new(&core)?;
         Ok(Self {
             core,
             commands,
             map,
+            histogram,
+            deblur,
         })
     }
 
-    fn run(&self, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+    fn run(&self, record: impl FnOnce(vk::CommandBuffer) -> Result<()>) -> Result<()> {
         self.commands
             .lock()
             .map_err(|_| Error::CommandPool)?
             .run(record)
     }
 
+    pub(super) fn compute(
+        &self,
+        count: u32,
+        record: impl FnOnce(&Batch<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let pool = DescriptorPool::new(&self.core, count)?;
+        self.run(|command| {
+            record(&Batch {
+                pool: &pool,
+                command,
+            })
+        })
+    }
+
     pub(super) fn copy(&self, input: &Buffer, output: &Buffer, readback: bool) -> Result<()> {
-        let device = &self.core.raw;
-        self.run(|cmd| {
-            // SAFETY: the buffers have equal sizes and the required transfer usage.
-            unsafe {
-                if readback {
-                    let barrier = [vk::MemoryBarrier::default()
-                        .src_access_mask(Access::SHADER_WRITE | Access::TRANSFER_WRITE)
-                        .dst_access_mask(Access::TRANSFER_READ)];
-                    device.cmd_pipeline_barrier(
-                        cmd,
-                        Stage::COMPUTE_SHADER | Stage::TRANSFER,
-                        Stage::TRANSFER,
-                        vk::DependencyFlags::empty(),
-                        &barrier,
-                        &[],
-                        &[],
-                    );
-                }
-                let copy = [vk::BufferCopy::default().size(input.size)];
-                device.cmd_copy_buffer(cmd, input.raw, output.raw, &copy);
-                if readback {
-                    let barrier = [vk::MemoryBarrier::default()
-                        .src_access_mask(Access::TRANSFER_WRITE)
-                        .dst_access_mask(Access::HOST_READ)];
-                    device.cmd_pipeline_barrier(
-                        cmd,
-                        Stage::TRANSFER,
-                        Stage::HOST,
-                        vk::DependencyFlags::empty(),
-                        &barrier,
-                        &[],
-                        &[],
-                    );
-                }
+        self.run(|command| {
+            let device = &self.core.raw;
+            if readback {
+                barrier(
+                    device,
+                    command,
+                    Stage::COMPUTE_SHADER | Stage::TRANSFER,
+                    Access::SHADER_WRITE | Access::TRANSFER_WRITE,
+                    Stage::TRANSFER,
+                    Access::TRANSFER_READ,
+                );
             }
+            copy_buffer(device, command, input, output);
+            if readback {
+                barrier(
+                    device,
+                    command,
+                    Stage::TRANSFER,
+                    Access::TRANSFER_WRITE,
+                    Stage::HOST,
+                    Access::HOST_READ,
+                );
+            }
+            Ok(())
         })
     }
 
     pub(super) fn map(&self, inputs: &[&Plane], table: &[u32]) -> Result<Vec<Plane>> {
-        let mut lookup = Buffer::new(
-            &self.core,
-            (table.len() * 4) as u64,
-            Usage::STORAGE_BUFFER,
-            HOST_COHERENT,
-            Memory::empty(),
-        )?;
-        lookup.write(|target| {
-            for (word, &value) in target.as_chunks_mut::<4>().0.iter_mut().zip(table) {
-                *word = value.to_le_bytes();
-            }
-        })?;
+        let lookup = Buffer::words(&self.core, table.iter().copied())?;
         let outputs = inputs
             .iter()
-            .map(|input| {
-                let layout = input.layout;
-                Ok(Plane {
-                    buffer: Buffer::plane(&self.core, layout.size)?,
-                    layout,
-                })
-            })
+            .map(|input| self.output(input))
             .collect::<Result<Vec<_>>>()?;
-        let device = &self.core.raw;
         let count = u32::try_from(inputs.len())
             .ok()
-            .filter(|&count| count <= u32::MAX / 3)
+            .filter(|&count| count <= u32::MAX / 4)
             .ok_or(Error::InvalidPlane)?;
-        let pool = DescriptorPool::new(&self.core, count)?;
-        let layouts = vec![self.map.descriptors; inputs.len()];
-        let info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool.pool)
-            .set_layouts(&layouts);
-        // SAFETY: the pool reserves precisely these sets of three storage bindings.
-        let sets = unsafe { device.allocate_descriptor_sets(&info)? };
-        for ((input, output), &set) in inputs.iter().zip(&outputs).zip(&sets) {
-            let buffers = [
-                input.buffer.descriptor(),
-                lookup.descriptor(),
-                output.buffer.descriptor(),
-            ];
-            let writes = [0, 1, 2].map(|binding| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(binding)
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(slice::from_ref(&buffers[binding as usize]))
-            });
-            // SAFETY: these descriptor sets are private and have not been submitted.
-            unsafe { device.update_descriptor_sets(&writes, &[]) };
-        }
-        self.run(|cmd| {
-            // SAFETY: dispatch geometry and storage ranges were validated. Each
-            // invocation writes only words it owns, and output planes never alias inputs.
-            unsafe {
-                for output in &outputs {
-                    device.cmd_fill_buffer(cmd, output.buffer.raw, 0, output.buffer.size, 0);
-                }
-                let barrier = [vk::MemoryBarrier::default()
-                    .src_access_mask(Access::TRANSFER_WRITE | Access::SHADER_WRITE)
-                    .dst_access_mask(Access::SHADER_READ | Access::SHADER_WRITE)];
-                device.cmd_pipeline_barrier(
-                    cmd,
-                    Stage::TRANSFER | Stage::COMPUTE_SHADER,
-                    Stage::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &barrier,
-                    &[],
-                    &[],
-                );
-                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.map.pipeline);
-                for (&set, input) in sets.iter().zip(inputs) {
-                    let (push, groups) = input.layout.dispatch(table.len() as u32);
-                    device.cmd_bind_descriptor_sets(
-                        cmd,
-                        vk::PipelineBindPoint::COMPUTE,
-                        self.map.layout,
-                        0,
-                        &[set],
-                        &[],
-                    );
-                    device.cmd_push_constants(
-                        cmd,
-                        self.map.layout,
-                        vk::ShaderStageFlags::COMPUTE,
-                        0,
-                        &push,
-                    );
-                    device.cmd_dispatch(cmd, groups, 1, 1);
-                }
-                if outputs.iter().any(|plane| plane.buffer.is_direct()) {
-                    let barrier = [vk::MemoryBarrier::default()
-                        .src_access_mask(Access::SHADER_WRITE)
-                        .dst_access_mask(Access::HOST_READ)];
-                    device.cmd_pipeline_barrier(
-                        cmd,
-                        Stage::COMPUTE_SHADER,
-                        Stage::HOST,
-                        vk::DependencyFlags::empty(),
-                        &barrier,
-                        &[],
-                        &[],
-                    );
-                }
+        self.compute(count, |batch| {
+            batch.compute_barrier();
+            for (input, output) in inputs.iter().zip(&outputs) {
+                let layout = input.layout;
+                let grid = Grid::new(layout.width.div_ceil(4) * layout.height);
+                batch.dispatch(
+                    &self.map,
+                    grid,
+                    [&input.buffer, &lookup, &output.buffer],
+                    [
+                        grid.units,
+                        grid.stride,
+                        layout.width.div_ceil(4),
+                        layout.width,
+                        layout.pitch,
+                        layout.pitch,
+                        table.len() as u32,
+                        layout.sample_bytes,
+                    ],
+                )?;
             }
+            if outputs.iter().any(|plane| plane.buffer.is_direct()) {
+                batch.host_barrier();
+            }
+            Ok(())
         })?;
         Ok(outputs)
     }
+
+    pub(super) fn output(&self, input: &Plane) -> Result<Plane> {
+        Ok(Plane {
+            buffer: Buffer::plane(&self.core, input.layout.size)?,
+            layout: input.layout,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Grid {
+    pub(super) units: u32,
+    pub(super) stride: u32,
+    groups: u32,
+}
+
+impl Grid {
+    pub(super) fn new(units: u32) -> Self {
+        const WORKGROUP: u32 = 64;
+        let groups = units.div_ceil(WORKGROUP).min(65_535);
+        Self {
+            units,
+            stride: groups * WORKGROUP,
+            groups,
+        }
+    }
+}
+
+pub(super) struct Batch<'a> {
+    pool: &'a DescriptorPool<'a>,
+    command: vk::CommandBuffer,
+}
+
+impl Batch<'_> {
+    pub(super) fn dispatch<const B: usize, const P: usize>(
+        &self,
+        pipeline: &Pipeline,
+        grid: Grid,
+        buffers: [&Buffer; B],
+        push: [u32; P],
+    ) -> Result<()> {
+        let device = &self.pool.core.raw;
+        let layouts = [pipeline.descriptors];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(self.pool.pool)
+            .set_layouts(&layouts);
+        // SAFETY: the batch owns the pool. Every set is private to one
+        // dispatch, and the buffers and pipeline live through the submit.
+        unsafe {
+            let [set] = device.allocate_descriptor_sets(&info)?[..] else {
+                unreachable!("one descriptor set was requested")
+            };
+            let buffers = buffers.map(Buffer::descriptor);
+            let writes = std::array::from_fn::<_, B, _>(|i| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(i as u32)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(slice::from_ref(&buffers[i]))
+            });
+            device.update_descriptor_sets(&writes, &[]);
+            let cmd = self.command;
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline.pipeline);
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                pipeline.layout,
+                0,
+                &[set],
+                &[],
+            );
+            device.cmd_push_constants(
+                cmd,
+                pipeline.layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                push.map(u32::to_le_bytes).as_flattened(),
+            );
+            device.cmd_dispatch(cmd, grid.groups, 1, 1);
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear(&self, buffer: &Buffer) {
+        // SAFETY: the buffer belongs to the batch's device and has transfer
+        // usage, and the buffer size is a whole number of words.
+        unsafe {
+            self.pool
+                .core
+                .raw
+                .cmd_fill_buffer(self.command, buffer.raw, 0, buffer.size, 0);
+        }
+    }
+
+    pub(super) fn compute_barrier(&self) {
+        barrier(
+            &self.pool.core.raw,
+            self.command,
+            Stage::TRANSFER | Stage::COMPUTE_SHADER,
+            Access::TRANSFER_WRITE | Access::SHADER_WRITE,
+            Stage::COMPUTE_SHADER,
+            Access::SHADER_READ | Access::SHADER_WRITE,
+        );
+    }
+
+    pub(super) fn host_barrier(&self) {
+        barrier(
+            &self.pool.core.raw,
+            self.command,
+            Stage::COMPUTE_SHADER | Stage::TRANSFER,
+            Access::SHADER_WRITE | Access::TRANSFER_WRITE,
+            Stage::HOST,
+            Access::HOST_READ,
+        );
+    }
+}
+
+fn barrier(
+    device: &ash::Device,
+    command: vk::CommandBuffer,
+    source: Stage,
+    writes: Access,
+    destination: Stage,
+    access: Access,
+) {
+    let memory = [vk::MemoryBarrier::default()
+        .src_access_mask(writes)
+        .dst_access_mask(access)];
+    // SAFETY: the caller supplies compatible access masks for a live command buffer.
+    unsafe {
+        device.cmd_pipeline_barrier(
+            command,
+            source,
+            destination,
+            vk::DependencyFlags::empty(),
+            &memory,
+            &[],
+            &[],
+        );
+    }
+}
+
+fn copy_buffer(device: &ash::Device, command: vk::CommandBuffer, input: &Buffer, output: &Buffer) {
+    let copy = [vk::BufferCopy::default().size(input.size)];
+    // SAFETY: the buffers have equal sizes and the required transfer usage.
+    unsafe { device.cmd_copy_buffer(command, input.raw, output.raw, &copy) };
 }

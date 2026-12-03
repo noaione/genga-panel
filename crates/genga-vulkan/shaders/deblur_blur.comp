@@ -1,0 +1,64 @@
+// Adapted from vs-nimages bcb6159, src/gpu/deblur.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint width;
+    uint height;
+    uint radius;
+    uint taps;
+    uint mode;
+    uint direction;
+    float strength;
+    float pedestal;
+    float floor_value;
+    uint src_stride;
+    uint dst_stride;
+    uint aux_stride;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float values[]; } src;
+layout(std430, set = 0, binding = 1) readonly buffer Taps { float values[]; } tap;
+layout(std430, set = 0, binding = 2) writeonly buffer Dst { float values[]; } dst;
+layout(std430, set = 0, binding = 3) readonly buffer Aux { float values[]; } aux;
+
+// scipy's mode="reflect": the edge sample repeats.
+uint fold(int value, int length) {
+    int period = 2 * length;
+    // GLSL integer remainder with negative operands is avoided below.
+    int folded = value < 0 ? period - 1 - ((-1 - value) % period) : value % period;
+    return uint(folded < length ? folded : period - 1 - folded);
+}
+
+void main() {
+    for (uint unit = gl_GlobalInvocationID.x; unit < p.units; unit += p.stride) {
+        uint x = unit % p.width;
+        uint y = unit / p.width;
+        precise float sum = 0.0;
+        for (uint index = 0u; index < p.taps; index++) {
+            uint offset;
+            if (p.direction == 0u) {
+                uint at = fold(int(x) + int(index) - int(p.radius), int(p.width));
+                offset = y * p.src_stride + at;
+            } else {
+                uint at = fold(int(y) + int(index) - int(p.radius), int(p.height));
+                offset = at * p.src_stride + x;
+            }
+            sum = sum + src.values[offset] * tap.values[index];
+        }
+        uint at = y * p.dst_stride + x;
+        if (p.mode == 0u) {
+            dst.values[at] = sum;
+        } else if (p.mode == 1u) {
+            precise float value = aux.values[y * p.aux_stride + x];
+            dst.values[at] = value + p.strength * (value - sum);
+        } else if (p.mode == 2u) {
+            precise float value = aux.values[y * p.aux_stride + x];
+            dst.values[at] = (value + p.pedestal) / max(sum, p.floor_value);
+        } else {
+            dst.values[at] = aux.values[y * p.aux_stride + x] * sum;
+        }
+    }
+}

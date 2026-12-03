@@ -3,11 +3,12 @@ use pyo3::prelude::*;
 
 #[cfg(feature = "vulkan")]
 use {
-    crate::frame::{Frame, Samples, shaped_view, u16_bytes},
+    crate::frame::{Frame, Samples, f32_bytes, shaped_view, u16_bytes},
     crate::lut::LookupTable,
     crate::pixels::Shape,
-    pyo3::exceptions::PyValueError,
+    pyo3::exceptions::{PyTypeError, PyValueError},
     pyo3::types::{PyBytes, PyTuple},
+    std::sync::Arc,
 };
 
 #[pyclass(module = "genga_panel.gpu", frozen)]
@@ -43,12 +44,12 @@ impl Device {
         self.inner.name()
     }
 
-    /// Upload a decoded integer image and retain its format on the device.
+    /// Upload a decoded image and retain its format on the device.
     #[cfg(feature = "vulkan")]
     #[pyo3(signature = (image, *, bit_depth=None))]
     fn upload(&self, image: &Bound<'_, PyAny>, bit_depth: Option<u8>) -> PyResult<GpuFrame> {
-        let frame = Frame::read(image, bit_depth, false)?;
-        let bit_depth = frame.format.integer_depth()?;
+        let frame = Frame::read(image, bit_depth, true)?;
+        let bit_depth = frame.format.depth().unwrap_or(32);
         image.py().detach(|| {
             let planes = frame
                 .planes()
@@ -69,14 +70,22 @@ impl Device {
                                 .collect();
                             self.inner.upload(&bytes, width, shape.height, 2)
                         }
-                        Samples::F32(_) => {
-                            return Err(PyValueError::new_err(
-                                "Vulkan upload requires integer samples",
-                            ));
+                        Samples::F32(samples) if cfg!(target_endian = "little") => self
+                            .inner
+                            .upload(f32_bytes(samples), width, shape.height, 4),
+                        Samples::F32(samples) => {
+                            let bytes: Vec<u8> = samples
+                                .iter()
+                                .flat_map(|sample| sample.to_le_bytes())
+                                .collect();
+                            self.inner.upload(&bytes, width, shape.height, 4)
                         }
                     }
                     .map_err(to_py_err)?;
-                    Ok(GpuPlane { shape, storage })
+                    Ok(GpuPlane {
+                        shape,
+                        storage: Arc::new(storage),
+                    })
                 })
                 .collect::<PyResult<_>>()?;
             Ok(GpuFrame {
@@ -95,18 +104,19 @@ impl Device {
         frame: &Bound<'_, GpuFrame>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let frame = frame.get();
-        let wide = frame.bit_depth != 8;
-        let code = if wide { "H" } else { "B" };
+        let (code, bytes) = match frame.bit_depth {
+            8 => ("B", 1),
+            32 => ("f", 4),
+            _ => ("H", 2),
+        };
         let download = |plane: &GpuPlane| {
             let owner = PyBytes::new_with(py, plane.storage.byte_len(), |output| {
                 py.detach(|| {
                     self.inner
                         .download_into(&plane.storage, output)
                         .map_err(to_py_err)?;
-                    if wide && cfg!(target_endian = "big") {
-                        for sample in output.as_chunks_mut::<2>().0 {
-                            sample.swap(0, 1);
-                        }
+                    if bytes != 1 && cfg!(target_endian = "big") {
+                        output.chunks_exact_mut(bytes).for_each(<[u8]>::reverse);
                     }
                     Ok(())
                 })
@@ -124,12 +134,13 @@ impl Device {
 }
 
 #[cfg(feature = "vulkan")]
+#[derive(Clone)]
 struct GpuPlane {
     shape: Shape,
-    storage: genga_vulkan::Plane,
+    storage: Arc<genga_vulkan::Plane>,
 }
 
-/// An integer image on a Vulkan device.
+/// An image on a Vulkan device.
 #[pyclass(module = "genga_panel.gpu", frozen)]
 pub(crate) struct GpuFrame {
     #[cfg(feature = "vulkan")]
@@ -143,6 +154,9 @@ pub(crate) struct GpuFrame {
 #[cfg(feature = "vulkan")]
 impl GpuFrame {
     pub(crate) fn check_depth(&self, bit_depth: Option<u8>) -> PyResult<()> {
+        if self.bit_depth == 32 && bit_depth.is_some() {
+            return Err(PyValueError::new_err("omit bit_depth for float32 buffers"));
+        }
         if bit_depth.is_some_and(|depth| depth != self.bit_depth) {
             return Err(PyValueError::new_err(
                 "bit_depth does not match the uploaded frame",
@@ -151,8 +165,53 @@ impl GpuFrame {
         Ok(())
     }
 
+    pub(crate) fn integer_depth(&self) -> PyResult<u8> {
+        if self.bit_depth == 32 {
+            return Err(PyTypeError::new_err("expected integer samples"));
+        }
+        Ok(self.bit_depth)
+    }
+
+    pub(crate) fn histogram(&self, median: bool) -> PyResult<nimages::histogram::Histogram> {
+        let plane = &self.planes[0];
+        self.device
+            .histogram(
+                &plane.storage,
+                plane.shape.channels() as u32,
+                self.integer_depth()?,
+                median,
+            )
+            .map_err(to_py_err)
+    }
+
+    pub(crate) fn deblur(&self, params: &nimages::deblur::Params) -> PyResult<Self> {
+        use nimages::deblur::SampleFormat;
+
+        let mut planes = self.planes.clone();
+        let luma = &mut planes[0];
+        let format = if self.bit_depth == 32 {
+            SampleFormat::Float32
+        } else {
+            SampleFormat::Integer(u32::from(self.bit_depth))
+        };
+        luma.storage = Arc::new(
+            self.device
+                .deblur(&luma.storage, luma.shape.channels() as u32, format, params)
+                .map_err(to_py_err)?,
+        );
+        Ok(Self {
+            device: self.device.clone(),
+            bit_depth: self.bit_depth,
+            planes,
+        })
+    }
+
     pub(crate) fn map(&self, table: LookupTable) -> PyResult<Self> {
-        let inputs: Vec<_> = self.planes.iter().map(|plane| &plane.storage).collect();
+        let inputs: Vec<_> = self
+            .planes
+            .iter()
+            .map(|plane| plane.storage.as_ref())
+            .collect();
         let outputs = self
             .device
             .map(&inputs, &table.words())
@@ -163,7 +222,7 @@ impl GpuFrame {
             .zip(outputs)
             .map(|(plane, storage)| GpuPlane {
                 shape: plane.shape,
-                storage,
+                storage: Arc::new(storage),
             })
             .collect();
         Ok(Self {
@@ -178,9 +237,11 @@ impl GpuFrame {
 fn to_py_err(error: genga_vulkan::Error) -> PyErr {
     let message = error.to_string();
     match error {
-        genga_vulkan::Error::InvalidPlane | genga_vulkan::Error::WrongDevice => {
-            PyValueError::new_err(message)
-        }
+        genga_vulkan::Error::InvalidPlane
+        | genga_vulkan::Error::WrongDevice
+        | genga_vulkan::Error::SampleFormat
+        | genga_vulkan::Error::DeblurSampleRange
+        | genga_vulkan::Error::DeblurParameters(_) => PyValueError::new_err(message),
         _ => PyRuntimeError::new_err(message),
     }
 }

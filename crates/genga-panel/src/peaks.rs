@@ -3,7 +3,7 @@ use nimages::peaks::{self, PeakResult};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::frame::{Frame, max_sample};
+use crate::frame::{HistogramInput, max_sample};
 
 #[pyclass(module = "genga_panel.peaks", frozen)]
 #[derive(Clone, Copy)]
@@ -122,9 +122,9 @@ fn analyze_peaks(
     options: Option<PyRef<'_, PeakOptions>>,
 ) -> PyResult<PeakStats> {
     let options = options.map_or_else(PeakOptions::default, |options| *options);
-    let frame = Frame::read(image, bit_depth, false)?;
+    let frame = HistogramInput::read(image, bit_depth)?;
     image.py().detach(|| {
-        let hist = frame.histogram(options.median_filter)?;
+        let (hist, bit_depth) = frame.count(options.median_filter)?;
         let local = peaks::find_local_peak(&hist, &options.options);
         let darkest_gray = hist
             .counts()
@@ -135,7 +135,7 @@ fn analyze_peaks(
             local,
             black: local.black,
             darkest_gray,
-            bit_depth: frame.format.integer_depth()?,
+            bit_depth,
             book_peak_used: false,
             level_eligible: None,
         })

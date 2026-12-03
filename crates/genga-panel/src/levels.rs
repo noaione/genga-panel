@@ -129,7 +129,8 @@ fn apply_levels<'py>(
     if let Ok(frame) = image.cast::<GpuFrame>() {
         let frame = frame.get();
         frame.check_depth(bit_depth)?;
-        let result = py.detach(|| frame.map(adjustment.table(frame.bit_depth)?))?;
+        let depth = frame.integer_depth()?;
+        let result = py.detach(|| frame.map(adjustment.table(depth)?))?;
         return Bound::new(py, result).map(Bound::into_any);
     }
 

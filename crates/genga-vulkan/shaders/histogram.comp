@@ -1,0 +1,119 @@
+// Adapted from vs-nimages bcb6159, src/gpu/histogram.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+#define LOCAL_BINS 256u
+#define LANES 4u
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint columns;
+    uint width;
+    uint src_stride_bytes;
+    uint bins;
+    uint bytes;
+    uint channels;
+    uint height;
+    uint median;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src0 { uint words[]; } src0;
+layout(std430, set = 0, binding = 1) buffer Table { uint words[]; } table;
+
+// One workgroup's own counters, drained once so the global table sees one
+// atomic per bin per workgroup instead of one per sample.
+shared uint local[LOCAL_BINS];
+
+uint byte0(uint offset) {
+    uint word = src0.words[offset >> 2u];
+    return (word >> (8u * (offset & 3u))) & 0xFFu;
+}
+
+uint sample_at(uint offset) {
+    uint value = byte0(offset);
+    return p.bytes == 1u ? value : value | (byte0(offset + 1u) << 8u);
+}
+
+uint shade(uint x, uint y) {
+    uint offset = y * p.src_stride_bytes + x * p.bytes * p.channels;
+    uint value = sample_at(offset);
+    if (p.channels == 3u) {
+        // BT.601 luma in 16-bit fixed point, rounded to native sample units.
+        value = (value * 19595u
+            + sample_at(offset + p.bytes) * 38470u
+            + sample_at(offset + 2u * p.bytes) * 7471u + 32768u) >> 16u;
+    }
+    return min(value, p.bins - 1u);
+}
+
+void sort2(inout uint a, inout uint b) {
+    uint low = min(a, b);
+    b = max(a, b);
+    a = low;
+}
+
+uint bin_of(uint x, uint y) {
+    if (p.median == 0u) {
+        return shade(x, y);
+    }
+    uint left = x == 0u ? 0u : x - 1u;
+    uint right = min(x + 1u, p.width - 1u);
+    uint top = y == 0u ? 0u : y - 1u;
+    uint bottom = min(y + 1u, p.height - 1u);
+    uint a = shade(left, top), b = shade(x, top), c = shade(right, top);
+    uint d = shade(left, y), e = shade(x, y), f = shade(right, y);
+    uint g = shade(left, bottom), h = shade(x, bottom), i = shade(right, bottom);
+    sort2(b, c); sort2(e, f); sort2(h, i);
+    sort2(a, b); sort2(d, e); sort2(g, h);
+    sort2(b, c); sort2(e, f); sort2(h, i);
+    sort2(a, d); sort2(f, i); sort2(e, h);
+    sort2(d, g); sort2(b, e); sort2(c, f);
+    sort2(e, h); sort2(e, c); sort2(g, e); sort2(e, c);
+    return e;
+}
+
+void main() {
+    uint unit = gl_GlobalInvocationID.x;
+    uint tid = gl_LocalInvocationID.x;
+
+    if (p.bytes == 1u) {
+        for (uint i = tid; i < LOCAL_BINS; i += gl_WorkGroupSize.x) {
+            local[i] = 0u;
+        }
+        barrier();
+
+        for (; unit < p.units; unit += p.stride) {
+            uint y = unit / p.columns;
+            uint x0 = (unit % p.columns) * LANES;
+            for (uint lane = 0u; lane < LANES; lane++) {
+                uint x = x0 + lane;
+                if (x >= p.width) {
+                    break;
+                }
+                atomicAdd(local[bin_of(x, y)], 1u);
+            }
+        }
+        barrier();
+
+        for (uint i = tid; i < LOCAL_BINS; i += gl_WorkGroupSize.x) {
+            uint count = local[i];
+            if (count != 0u) {
+                atomicAdd(table.words[i], count);
+            }
+        }
+        return;
+    }
+
+    for (; unit < p.units; unit += p.stride) {
+        uint y = unit / p.columns;
+        uint x0 = (unit % p.columns) * LANES;
+        for (uint lane = 0u; lane < LANES; lane++) {
+            uint x = x0 + lane;
+            if (x >= p.width) {
+                break;
+            }
+            atomicAdd(table.words[bin_of(x, y)], 1u);
+        }
+    }
+}

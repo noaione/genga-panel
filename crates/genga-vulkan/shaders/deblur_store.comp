@@ -1,0 +1,71 @@
+// Adapted from vs-nimages bcb6159, src/gpu/deblur.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint width;
+    uint words_per_row;
+    uint bytes;
+    uint channels;
+    float scale;
+    float inverse;
+    float max_value;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { uint words[]; } src;
+layout(std430, set = 0, binding = 1) readonly buffer Luma { float values[]; } luma;
+layout(std430, set = 0, binding = 2) readonly buffer Restored { float values[]; } restored;
+layout(std430, set = 0, binding = 3) writeonly buffer Dst { uint words[]; } dst;
+
+float sample_at(uint row_word, uint sample_index) {
+    uint offset = sample_index * p.bytes;
+    uint word = src.words[row_word + (offset >> 2u)];
+    if (p.bytes == 4u) {
+        return uintBitsToFloat(word);
+    }
+    uint mask = p.bytes == 1u ? 0xFFu : 0xFFFFu;
+    return float((word >> (8u * (offset & 3u))) & mask);
+}
+
+uint quantize(float code) {
+    if (p.bytes == 4u) {
+        return floatBitsToUint(code * p.inverse);
+    }
+    if (isnan(code)) {
+        return 0u;
+    }
+    return uint(clamp(roundEven(code * p.inverse), 0.0, p.max_value));
+}
+
+void main() {
+    uint per_word = 4u / p.bytes;
+    for (uint unit = gl_GlobalInvocationID.x; unit < p.units; unit += p.stride) {
+        uint row_word = unit - unit % p.words_per_row;
+        uint y = row_word / p.words_per_row;
+        uint first = (unit - row_word) * per_word;
+        uint packed = 0u;
+        // One invocation owns the whole packed word, including trailing padding.
+        for (uint lane = 0u; lane < per_word; lane++) {
+            uint sample_index = first + lane;
+            uint x = sample_index / p.channels;
+            if (x >= p.width) {
+                break;
+            }
+            uint index = y * p.width + x;
+            precise float code = restored.values[index];
+            if (p.channels == 3u) {
+                uint base = x * 3u;
+                precise vec3 rgb = vec3(sample_at(row_word, base), sample_at(row_word, base + 1u),
+                    sample_at(row_word, base + 2u)) * p.scale;
+                float low = min(rgb.r, min(rgb.g, rgb.b));
+                float high = max(rgb.r, max(rgb.g, rgb.b));
+                precise float offset = min(max(code - luma.values[index], -low), 255.0 - high);
+                code = rgb[sample_index % 3u] + offset;
+            }
+            packed |= quantize(code) << (lane * 8u * p.bytes);
+        }
+        dst.words[unit] = packed;
+    }
+}

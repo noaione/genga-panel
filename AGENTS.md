@@ -92,10 +92,10 @@ build for CPython 3.14t.
   depth for `uint16` buffers. Support float32 Gray and RGB for levels and
   float32 Gray, RGB, and YUV for deblur.
 - Extract a portable Vulkan backend for the five filters after CPU parity.
-  `crates/genga-vulkan` owns the prototype runtime. Keep it opt-in through
-  the `vulkan` Cargo feature and expose transfers through `genga_panel.gpu`.
-  Preserve device residency between integer levels and evenly spaced
-  posterization.
+  `crates/genga-vulkan` owns the runtime. Keep it opt-in through the
+  `vulkan` Cargo feature and expose transfers through `genga_panel.gpu`.
+  Keep filtered frames resident and read back only histogram counters for
+  peaks, gray shades, and Lloyd–Max fitting. Resolve book stats on the host.
   Preserve the upstream GPU format limits and expose execution settings and
   diagnostics through the Python API.
 - Replay the upstream golden fixtures through the installed wheel. Cover

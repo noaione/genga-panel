@@ -52,7 +52,7 @@ or pass gray shades to infer the depth. `posterize.Method.EVENLY_SPACED`
 uses fixed spacing and `posterize.Method.LLOYD_MAX` fits levels to the input
 histogram.
 
-## Vulkan lookup filters
+## Vulkan filters
 
 Build the wheel with the opt-in Vulkan feature.
 
@@ -62,18 +62,24 @@ maturin build --release --locked --features vulkan \
 ```
 
 ```python
-from genga_panel import gpu, levels, posterize
+from genga_panel import deblur, gpu, gray_shades, levels, peaks, posterize
 
 device = gpu.Device()
 resident = device.upload(page)
-leveled = levels.apply(resident, black=12, white=245)
-reduced = posterize.apply(leveled, bits=4)
+stats = peaks.analyze(resident)
+leveled = levels.apply(resident, stats=stats, auto_gamma=True)
+sharp = deblur.apply(leveled, method=1)
+shades = gray_shades.analyze(sharp)
+reduced = posterize.apply(sharp, shades=shades, method=posterize.Method.LLOYD_MAX)
 output = device.download(reduced)
 ```
 
 Use `gpu.is_built()` to check whether the wheel includes Vulkan. Opening a
 device requires a Vulkan 1.1 compute driver and the system Vulkan loader.
-Upload accepts the same integer Gray, RGB, and planar YUV layouts as the CPU
-filters. Pass `bit_depth` when uploading `uint16`. Operations use the stored
-depth and keep the result on the same device. The Vulkan prototype covers
-integer levels and `posterize.Method.EVENLY_SPACED`.
+Upload accepts Gray, RGB, and planar YUV. Integer levels, both posterize
+methods, peaks, and gray shades support 8- to 16-bit samples. Both deblur
+methods also support float32, which reports a frame bit depth of 32. Pass
+`bit_depth` when uploading `uint16` and omit it for float32. Filtered frames
+stay on the device. Peak and gray shade analysis read back the histogram and
+return the same typed results as the CPU API. Lloyd–Max also uses the
+histogram to fit its levels before mapping the frame on the device.

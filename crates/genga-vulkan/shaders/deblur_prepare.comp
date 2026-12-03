@@ -1,0 +1,56 @@
+// Adapted from vs-nimages bcb6159, src/gpu/deblur.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint width;
+    uint pitch;
+    uint bytes;
+    uint channels;
+    uint seed;
+    float scale;
+    float max_value;
+    float pedestal;
+    float weight0;
+    float weight1;
+    float weight2;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { uint words[]; } src;
+layout(std430, set = 0, binding = 1) writeonly buffer Luma { float values[]; } luma;
+layout(std430, set = 0, binding = 2) writeonly buffer Estimate { float values[]; } estimate;
+layout(std430, set = 0, binding = 3) buffer Invalid { uint flag; } invalid;
+
+float sample_at(uint offset) {
+    uint word = src.words[offset >> 2u];
+    if (p.bytes == 4u) {
+        return uintBitsToFloat(word);
+    }
+    uint mask = p.bytes == 1u ? 0xFFu : 0xFFFFu;
+    return float((word >> (8u * (offset & 3u))) & mask);
+}
+
+void main() {
+    for (uint unit = gl_GlobalInvocationID.x; unit < p.units; unit += p.stride) {
+        uint x = unit % p.width;
+        uint y = unit / p.width;
+        uint offset = y * p.pitch + x * p.bytes * p.channels;
+        precise float value = sample_at(offset) * p.scale;
+        if (p.channels == 3u) {
+            vec3 rgb = vec3(sample_at(offset), sample_at(offset + p.bytes),
+                sample_at(offset + 2u * p.bytes));
+            if (any(isnan(rgb)) || any(lessThan(rgb, vec3(0.0))) ||
+                any(greaterThan(rgb, vec3(p.max_value)))) {
+                atomicOr(invalid.flag, 1u);
+            }
+            precise vec3 code = rgb * p.scale;
+            value = code.r * p.weight0 + code.g * p.weight1 + code.b * p.weight2;
+        }
+        luma.values[unit] = value;
+        if (p.seed != 0u) {
+            estimate.values[unit] = value + p.pedestal;
+        }
+    }
+}

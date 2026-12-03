@@ -108,7 +108,7 @@ pub(crate) fn u16_bytes(samples: &[u16]) -> &[u8] {
     unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
 }
 
-fn f32_bytes(samples: &[f32]) -> &[u8] {
+pub(crate) fn f32_bytes(samples: &[f32]) -> &[u8] {
     // SAFETY: initialized f32 samples have no padding and the slice keeps them alive.
     unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
 }
@@ -248,6 +248,33 @@ impl Frame {
                     *sample = table[usize::from(*sample).min(max)];
                 }
             }
+        }
+    }
+}
+
+/// The luminance source for histogram-based CPU and Vulkan filters.
+pub(crate) enum HistogramInput {
+    Cpu(Frame),
+    #[cfg(feature = "vulkan")]
+    Gpu(Py<crate::gpu::GpuFrame>),
+}
+
+impl HistogramInput {
+    pub(crate) fn read(image: &Bound<'_, PyAny>, bit_depth: Option<u8>) -> PyResult<Self> {
+        #[cfg(feature = "vulkan")]
+        if let Ok(frame) = image.cast::<crate::gpu::GpuFrame>() {
+            frame.get().check_depth(bit_depth)?;
+            frame.get().integer_depth()?;
+            return Ok(Self::Gpu(frame.clone().unbind()));
+        }
+        Frame::read(image, bit_depth, false).map(Self::Cpu)
+    }
+
+    pub(crate) fn count(&self, median: bool) -> PyResult<(Histogram, u8)> {
+        match self {
+            Self::Cpu(frame) => Ok((frame.histogram(median)?, frame.format.integer_depth()?)),
+            #[cfg(feature = "vulkan")]
+            Self::Gpu(frame) => Ok((frame.get().histogram(median)?, frame.get().integer_depth()?)),
         }
     }
 }

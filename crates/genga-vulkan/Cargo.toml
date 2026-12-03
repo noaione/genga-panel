@@ -10,4 +10,5 @@ description = "Standalone Vulkan compute backend for decoded pages"
 
 [dependencies]
 ash.workspace = true
+nimages.workspace = true
 thiserror.workspace = true

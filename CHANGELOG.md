@@ -16,7 +16,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `genga_panel.gray_shades`.
 - Adjust levels, posterize, and deblur decoded pages with `genga_panel.levels`,
   `genga_panel.posterize`, and `genga_panel.deblur`.
-- Chain integer levels and evenly spaced posterization on a Vulkan device
-  in builds with the `vulkan` feature.
+- Analyze peaks and gray shades and chain integer levels, both posterization
+  methods, and both deblur methods on a Vulkan device in builds with the
+  `vulkan` feature. Deblur also accepts device-resident float32 frames.
 - Select posterization with `posterize.Method.EVENLY_SPACED` or
   `posterize.Method.LLOYD_MAX`.

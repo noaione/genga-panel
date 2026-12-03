@@ -2,7 +2,7 @@ use nimages::gray_shades;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::frame::Frame;
+use crate::frame::HistogramInput;
 
 #[pyclass(module = "genga_panel.gray_shades", frozen, get_all)]
 struct GrayShade {
@@ -47,11 +47,11 @@ fn analyze_gray_shades(
     if !(0.0..=100.0).contains(&threshold) {
         return Err(PyValueError::new_err("threshold must be between 0 and 100"));
     }
-    let frame = Frame::read(image, bit_depth, false)?;
+    let frame = HistogramInput::read(image, bit_depth)?;
     image.py().detach(|| {
-        let hist = frame.histogram(false)?;
+        let (hist, bit_depth) = frame.count(false)?;
         Ok(GrayShades {
-            bit_depth: frame.format.integer_depth()?,
+            bit_depth,
             shades: gray_shades::analyze_gray_shades(&hist, threshold),
         })
     })

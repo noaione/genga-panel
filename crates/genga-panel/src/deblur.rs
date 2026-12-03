@@ -5,6 +5,8 @@ use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::frame::{Frame, Samples};
+#[cfg(feature = "vulkan")]
+use crate::gpu::GpuFrame;
 use crate::pixels::Shape;
 
 fn to_py_err(error: DeblurError) -> PyErr {
@@ -43,13 +45,20 @@ fn apply_deblur<'py>(
         overshoot: mask.1,
     };
     params.validate().map_err(to_py_err)?;
+    let py = image.py();
+    #[cfg(feature = "vulkan")]
+    if let Ok(frame) = image.cast::<GpuFrame>() {
+        let frame = frame.get();
+        frame.check_depth(bit_depth)?;
+        let result = py.detach(|| frame.deblur(&params))?;
+        return Bound::new(py, result).map(Bound::into_any);
+    }
     let mut frame = Frame::read(image, bit_depth, true)?;
     let format = frame.format.depth().map_or(SampleFormat::Float32, |depth| {
         SampleFormat::Integer(u32::from(depth))
     });
     let quant = Quantisation::new(format)
         .ok_or_else(|| PyValueError::new_err("unsupported deblur sample format"))?;
-    let py = image.py();
     py.detach(|| -> PyResult<()> {
         let plane = &mut frame.planes_mut()[0];
         let rounded = |code| {

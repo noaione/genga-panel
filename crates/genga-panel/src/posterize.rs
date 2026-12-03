@@ -1,3 +1,4 @@
+use nimages::histogram::Histogram;
 use nimages::posterize::{self, PosterizeError};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
@@ -55,8 +56,7 @@ fn evenly_spaced_table(bits: u8, depth: u8) -> PyResult<LookupTable> {
     }
 }
 
-fn fitted_table(frame: &Frame, bits: u8, depth: u8) -> PyResult<LookupTable> {
-    let hist = frame.histogram(false)?;
+fn fitted_table(hist: &Histogram, bits: u8, depth: u8) -> PyResult<LookupTable> {
     let levels = posterize::lloyd_max_levels(hist.counts(), 1usize << bits).map_err(to_py_err)?;
     if depth == 8 {
         posterize::posterize_lut_from_levels_u8(&levels)
@@ -84,15 +84,18 @@ fn apply_posterize<'py>(
     let py = image.py();
     #[cfg(feature = "vulkan")]
     if let Ok(frame) = image.cast::<GpuFrame>() {
-        if method != 0 {
-            return Err(PyValueError::new_err(
-                "Vulkan posterization supports evenly spaced levels (method=0)",
-            ));
-        }
         let frame = frame.get();
         frame.check_depth(bit_depth)?;
-        let bits = resolve_bits(bits, shades.as_deref(), frame.bit_depth)?;
-        let result = py.detach(|| frame.map(evenly_spaced_table(bits, frame.bit_depth)?))?;
+        let depth = frame.integer_depth()?;
+        let bits = resolve_bits(bits, shades.as_deref(), depth)?;
+        let result = py.detach(|| {
+            let table = if method == 1 {
+                fitted_table(&frame.histogram(false)?, bits, depth)?
+            } else {
+                evenly_spaced_table(bits, depth)?
+            };
+            frame.map(table)
+        })?;
         return Bound::new(py, result).map(Bound::into_any);
     }
 
@@ -101,7 +104,7 @@ fn apply_posterize<'py>(
     let bits = resolve_bits(bits, shades.as_deref(), depth)?;
     py.detach(|| -> PyResult<()> {
         let table = if method == 1 {
-            fitted_table(&frame, bits, depth)?
+            fitted_table(&frame.histogram(false)?, bits, depth)?
         } else {
             evenly_spaced_table(bits, depth)?
         };

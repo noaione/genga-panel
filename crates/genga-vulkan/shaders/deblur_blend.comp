@@ -1,0 +1,89 @@
+// Adapted from vs-nimages bcb6159, src/gpu/deblur.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+float clamp_host(float value, float low, float high) {
+    if (high < low) {
+        return low;
+    }
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint column_groups;
+    uint width;
+    uint height;
+    float overshoot;
+    uint luma_stride;
+    uint candidate_stride;
+    uint mask_stride;
+    float strength;
+    float pedestal;
+    uint mode;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Luma { float values[]; } luma;
+layout(std430, set = 0, binding = 1) buffer Candidate { float values[]; } candidate;
+layout(std430, set = 0, binding = 2) readonly buffer Mask { float values[]; } mask;
+
+void main() {
+    for (uint unit = gl_GlobalInvocationID.x; unit < p.units; unit += p.stride) {
+        uint group = unit % p.column_groups;
+        uint y = unit / p.column_groups;
+        uint x0 = group * 4u;
+        for (uint lane = 0u; lane < 4u; lane++) {
+            uint x = x0 + lane;
+            if (x >= p.width) {
+                break;
+            }
+            uint left = x == 0u ? 0u : x - 1u;
+            uint right = min(x + 1u, p.width - 1u);
+            uint above = (y == 0u ? 0u : y - 1u) * p.luma_stride;
+            uint middle = y * p.luma_stride;
+            uint below = min(y + 1u, p.height - 1u) * p.luma_stride;
+            float tl = luma.values[above + left];
+            float tm = luma.values[above + x];
+            float tr = luma.values[above + right];
+            float ml = luma.values[middle + left];
+            float mm = luma.values[middle + x];
+            float mr = luma.values[middle + right];
+            float bl = luma.values[below + left];
+            float bm = luma.values[below + x];
+            float br = luma.values[below + right];
+            precise float low = min(min(min(min(min(min(min(min(tl, tm), tr), ml), mm), mr), bl), bm), br);
+            precise float high = max(max(max(max(max(max(max(max(tl, tm), tr), ml), mm), mr), bl), bm), br);
+            // mode 0 reads the unsharp candidate; mode 1 is method=0, where the
+            // candidate is the estimate adjusted towards the luma on the host.
+            precise float candidate_value;
+            if (p.mode == 0u) {
+                candidate_value = candidate.values[y * p.candidate_stride + x];
+            } else {
+                precise float estimate = candidate.values[y * p.candidate_stride + x];
+                candidate_value = mm + p.strength * ((estimate - p.pedestal) - mm);
+            }
+            precise float limited = clamp_host(
+                candidate_value,
+                low - p.overshoot,
+                high + p.overshoot
+            );
+            precise float code = clamp_host(
+                mm + mask.values[y * p.mask_stride + x] * (limited - mm),
+                0.0,
+                255.0
+            );
+            // The output samples are the store pass's business; this plane is
+            // the restored luma in code values, 0 to 255.
+            // The blend restores the candidate in place; the store pass turns
+            // those code values into the frame's own samples.
+            candidate.values[y * p.candidate_stride + x] = code;
+        }
+    }
+}

@@ -1,0 +1,43 @@
+// Adapted from vs-nimages bcb6159, src/gpu/deblur.rs. MPL-2.0.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Params {
+    uint units;
+    uint stride;
+    uint width;
+    uint height;
+    float threshold;
+    float ramp;
+    float span_inverse;
+    uint src_stride;
+    uint dst_stride;
+} p;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float values[]; } src;
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float values[]; } dst;
+
+void main() {
+    for (uint unit = gl_GlobalInvocationID.x; unit < p.units; unit += p.stride) {
+        uint x = unit % p.width;
+        uint y = unit / p.width;
+        uint left = x == 0u ? 0u : x - 1u;
+        uint right = min(x + 1u, p.width - 1u);
+        uint above = (y == 0u ? 0u : y - 1u) * p.src_stride;
+        uint middle = y * p.src_stride;
+        uint below = min(y + 1u, p.height - 1u) * p.src_stride;
+        float tl = src.values[above + left];
+        float tm = src.values[above + x];
+        float tr = src.values[above + right];
+        float ml = src.values[middle + left];
+        float mr = src.values[middle + right];
+        float bl = src.values[below + left];
+        float bm = src.values[below + x];
+        float br = src.values[below + right];
+        precise float vertical = (bl + 2.0 * bm + br) - (tl + 2.0 * tm + tr);
+        precise float horizontal = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+        precise float magnitude = sqrt(vertical * vertical + horizontal * horizontal) * p.span_inverse;
+        precise float progress = clamp((magnitude - p.threshold) / p.ramp, 0.0, 1.0);
+        dst.values[middle + x] = progress * progress * (3.0 - 2.0 * progress);
+    }
+}
