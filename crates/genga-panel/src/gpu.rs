@@ -177,12 +177,11 @@ impl GpuFrame {
         Ok(self.bit_depth)
     }
 
-    pub(crate) fn classify<T>(
-        &self,
-        detect: fn(&genga_vulkan::Device, &genga_vulkan::Plane, u32) -> genga_vulkan::Result<T>,
-    ) -> PyResult<T> {
+    pub(crate) fn classify(&self, model: &mangacolor::Model) -> PyResult<mangacolor::Prediction> {
         let plane = &self.planes[0];
-        detect(&self.device, &plane.storage, plane.shape.channels() as u32).map_err(to_py_err)
+        self.device
+            .detect_color(model, &plane.storage, plane.shape.channels() as u32)
+            .map_err(to_py_err)
     }
 
     pub(crate) fn histogram(&self, median: bool) -> PyResult<nimages::histogram::Histogram> {

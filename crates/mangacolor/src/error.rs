@@ -8,13 +8,9 @@
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// A generated model asset is missing, truncated or inconsistent.
-    #[error(
-        "the embedded model asset {asset} is unusable: {detail}. Place the \
-         source weights where crates/mangacolor/build.rs looks for them and \
-         rebuild (see crates/mangacolor/BENCHMARKS.md)."
-    )]
+    #[error("{asset} is unusable: {detail}")]
     Asset {
-        /// Which generated asset, as it is named on disk.
+        /// The model or file that failed to load.
         asset: &'static str,
         /// What specifically did not validate.
         detail: String,

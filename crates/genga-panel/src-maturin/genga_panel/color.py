@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 from ._genga_panel import (
+    Model,
     OgsovPrediction,
     OgsoxPrediction,
-    detect_ogsov,
-    detect_ogsox,
-    ogsov_available,
-    ogsox_available,
+    load_model,
 )
 
 __all__ = [
+    "Model",
     "OgsovPrediction",
     "OgsoxPrediction",
-    "detect_ogsov",
-    "detect_ogsox",
-    "ogsov_available",
-    "ogsox_available",
+    "load_model",
 ]

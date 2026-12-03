@@ -7,6 +7,7 @@ The source is licensed under MPL 2.0.
 from __future__ import annotations
 
 from collections.abc import Buffer, Iterable, Mapping, Sequence
+from os import PathLike
 
 from ._frame import FilteredFrame, Frame
 
@@ -111,10 +112,14 @@ class OgsoxPrediction:
     confidence: float
     fast_gray: bool
 
-def ogsov_available() -> bool: ...
-def ogsox_available() -> bool: ...
-def detect_ogsov(image: Buffer | GpuFrame) -> OgsovPrediction: ...
-def detect_ogsox(image: Buffer | GpuFrame) -> OgsoxPrediction: ...
+class Model:
+    @property
+    def family(self) -> str: ...
+    @property
+    def revision(self) -> int: ...
+    def detect(self, image: Buffer | GpuFrame) -> OgsovPrediction | OgsoxPrediction: ...
+
+def load_model(path: str | PathLike[str]) -> Model: ...
 
 class PeakOptions:
     def __init__(

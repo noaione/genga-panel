@@ -12,13 +12,15 @@ Tools for processing manga pages. The Python distribution is `genga-panel` and t
 from genga_panel import color, spreads
 
 matches = spreads.detect_spreads({1: first_page, 2: second_page}, rtl=True)
-prediction = color.detect_ogsov(first_page)
+model = color.load_model("ogsov-v1.mclrpack")
+prediction = model.detect(first_page)
 ```
 
 Pass decoded `uint8` buffers, such as NumPy arrays. Spread detection accepts
 grayscale, RGB, or RGBA pages. Color detection accepts RGB and RGBA and ignores
-alpha. Use `color.ogsov_available()` and `color.ogsox_available()` to check
-whether the build includes the models.
+alpha. Load an OGSOV or OGSOX `.mclrpack` file explicitly with
+`color.load_model()`. See the [model packing pattern](crates/mangacolor/MODELS.md)
+for source files, repacking, and the binary layout.
 
 Use `spreads.edge_features` and `spreads.detect_from_features` to process large
 books without retaining every page's pixels. To read pickled features or a
@@ -85,7 +87,6 @@ return the same typed results as the CPU API. Lloyd–Max also uses the
 histogram to fit its levels before mapping the frame on the device.
 
 Color detection also accepts device frames. Upload an 8-bit RGB or RGBA
-buffer and pass the result to `color.detect_ogsov(frame)` or
-`color.detect_ogsox(frame)`. Both return a prediction directly. Vulkan
+buffer and pass the result to the loaded model's `detect()` method. Vulkan
 collects the color statistics and the existing CPU classifiers score them.
 RGBA upload preserves alpha, which the classifiers ignore.

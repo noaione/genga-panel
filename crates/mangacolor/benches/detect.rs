@@ -1,10 +1,9 @@
 //! OGSOV and OGSOX detection benchmarks.
 //!
-//! Latency covers the whole interleaved-input entry point (`detect_ogsov` /
-//! `detect_ogsox`): the one-pass de-interleave into reusable planes plus the
+//! Latency covers the whole interleaved-input entry point (`Model::detect`): the one-pass de-interleave into reusable planes plus the
 //! model's own kernels. Synthetic canvases are generated before the timed loops.
 //!
-//! Weights must be embedded at build time (see the crate's build.rs). Sizes
+//! Set `MANGACOLOR_BENCH_MODELS` to the packed model directory before running. Sizes
 //! are read from `MANGACOLOR_BENCH_SIZES` (default `256,1024`).
 
 use std::hint::black_box;
@@ -27,14 +26,6 @@ fn main_config() -> Criterion {
         .sample_size(20)
         .warm_up_time(Duration::from_secs(1))
         .measurement_time(Duration::from_secs(5))
-}
-
-fn require_weights() {
-    assert!(
-        mangacolor::ogsov_available() && mangacolor::ogsox_available(),
-        "mangacolor weights are not embedded; place ogsov_weights.npz and \
-         ogsox_classifier_optimized.onnx in the crate or workspace root and rebuild"
-    );
 }
 
 fn configured_sizes() -> Vec<usize> {
@@ -167,17 +158,19 @@ where
 }
 
 fn bench_synthetic(c: &mut Criterion) {
-    require_weights();
-    bench_model(c, "ogsov", |rgb, width, height| {
-        mangacolor::detect_ogsov(rgb, width, height, 3)
-            .expect("ogsov")
-            .score as f64
-    });
-    bench_model(c, "ogsox", |rgb, width, height| {
-        mangacolor::detect_ogsox(rgb, width, height, 3)
-            .expect("ogsox")
-            .score as f64
-    });
+    let directory = std::env::var_os("MANGACOLOR_BENCH_MODELS")
+        .expect("set MANGACOLOR_BENCH_MODELS to the directory containing both packed models");
+    let directory = Path::new(&directory);
+    for family in ["ogsov", "ogsox"] {
+        let path = directory.join(format!("{family}-v1.mclrpack"));
+        let model = mangacolor::Model::from_file(path).unwrap_or_else(|error| panic!("{error}"));
+        bench_model(c, family, |rgb, width, height| {
+            match model.detect(rgb, width, height, 3).expect("classify") {
+                mangacolor::Prediction::Ogsov(prediction) => f64::from(prediction.score),
+                mangacolor::Prediction::Ogsox(prediction) => f64::from(prediction.score),
+            }
+        });
+    }
 }
 
 criterion_group! {

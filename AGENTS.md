@@ -64,10 +64,9 @@ build for CPython 3.14t.
 
 ### Color detection
 
-- Bind OGSOV and OGSOX and expose model availability, scores, labels,
-  confidence, the fast-gray flag, and OGSOV's per-classifier probabilities.
-  Embed both model assets in release wheels and report missing weights
-  clearly for development builds.
+- Load OGSOV and OGSOX explicitly from `.mclrpack` files through one entry
+  point. Expose scores, labels, confidence, the fast-gray flag, and OGSOV's
+  per-classifier probabilities. Keep the model files separate from wheels.
 - Use `../vs-mangacolor` as the reference for Vulkan feature extraction.
   Keep scoring shared with the CPU and preserve OGSOX's eight ordered
   float32 accumulators per tile. Accept device-resident uint8 RGB and RGBA
@@ -116,5 +115,6 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo bench --locked -p mangaspreads --bench detect
-MANGACOLOR_BENCH_SIZES=64 cargo bench --locked -p mangacolor --bench detect -- --test
+MANGACOLOR_BENCH_MODELS=/path/to/models MANGACOLOR_BENCH_SIZES=64 \
+  cargo bench --locked -p mangacolor --bench detect -- --test
 ```

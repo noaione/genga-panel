@@ -15,8 +15,8 @@
 //! which de-interleave once into reusable scratch planes and then run exactly
 //! the same kernels.
 //!
-//! Weights are embedded at build time when the build script can find them; see
-//! [`embedded_ogsov`] and [`embedded_ogsox`].
+//! Load a packed model explicitly with [`Model::from_file`], then use
+//! [`Model::detect`] on decoded pixels.
 //!
 //! # Score and confidence
 //!
@@ -30,81 +30,46 @@
 //! caller that only wants an integer must truncate deliberately.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 
-pub mod assets;
 pub mod error;
 pub mod lookup;
 pub mod math;
+mod models;
 pub mod ogsov;
 pub mod ogsox;
 pub mod rgb;
 pub mod weights;
 
 pub use error::{Error, Result};
+pub use models::Model;
 pub use rgb::{PlanarScratch, PlaneView, RgbView};
 pub use weights::{OgsovModel, OgsoxModel};
 
-// `OGSOV_EMBEDDED` / `OGSOX_EMBEDDED`, written by the build script.
-include!(concat!(env!("OUT_DIR"), "/models_gen.rs"));
-
-/// Whether this binary carries the OGSOV weights.
-pub fn ogsov_available() -> bool {
-    OGSOV_EMBEDDED
+/// A prediction from the loaded model.
+#[derive(Debug)]
+pub enum Prediction {
+    Ogsov(ogsov::OgsovPrediction),
+    Ogsox(ogsox::OgsoxPrediction),
 }
 
-/// Whether this binary carries the OGSOX weights.
-pub fn ogsox_available() -> bool {
-    OGSOX_EMBEDDED
-}
-
-/// The two decoded models, loaded at most once per process.
-struct EmbeddedModels {
-    ogsov: Option<OgsovModel>,
-    ogsox: Option<OgsoxModel>,
-}
-
-static MODELS: OnceLock<EmbeddedModels> = OnceLock::new();
-
-fn models() -> &'static EmbeddedModels {
-    MODELS.get_or_init(|| {
-        let mut ogsov = OGSOV_EMBEDDED.then(|| {
-            weights::load_ogsov(assets::OGSOV_ASSET, assets::OGSOV_BIN)
-                .expect("the embedded OGSOV asset is malformed")
-        });
-        let mut ogsox = OGSOX_EMBEDDED.then(|| {
-            weights::load_ogsox(assets::OGSOX_ASSET, assets::OGSOX_BIN)
-                .expect("the embedded OGSOX asset is malformed")
-        });
-        // The two generated assets carry the same lookup table. Sharing the decoded
-        // table saves its 2 MiB in a process that has both models, and
-        // `unify_lookup` only shares it after proving the tables are equal.
-        if let (Some(ogsov), Some(ogsox)) = (&mut ogsov, &mut ogsox) {
-            weights::unify_lookup(ogsov, ogsox)
-                .expect("the embedded OGSOV and OGSOX lookup tables differ");
+impl Model {
+    /// Classify a packed uint8 RGB or RGBA frame. Alpha is ignored.
+    pub fn detect(
+        &self,
+        pixels: &[u8],
+        width: usize,
+        height: usize,
+        channels: usize,
+    ) -> Result<Prediction> {
+        match self {
+            Self::Ogsov(model) => {
+                detect_ogsov(model, pixels, width, height, channels).map(Prediction::Ogsov)
+            }
+            Self::Ogsox(model) => {
+                detect_ogsox(model, pixels, width, height, channels).map(Prediction::Ogsox)
+            }
         }
-        EmbeddedModels { ogsov, ogsox }
-    })
-}
-
-/// The embedded OGSOV model, if this build has weights.
-pub fn embedded_ogsov() -> Option<&'static OgsovModel> {
-    models().ogsov.as_ref()
-}
-
-/// The embedded OGSOX model, if this build has weights.
-pub fn embedded_ogsox() -> Option<&'static OgsoxModel> {
-    models().ogsox.as_ref()
-}
-
-/// The error a caller gets when it asks for a model this build does not carry.
-pub fn missing_model(asset: &'static str) -> Error {
-    Error::asset(
-        asset,
-        "this build has no embedded weights (place ogsov_weights.npz and \
-         ogsox_classifier_optimized.onnx in the crate or workspace root, or set \
-         OGSOV_WEIGHTS_PATH / OGSOX_WEIGHTS_PATH, then rebuild)",
-    )
+    }
 }
 
 // --- interleaved input -----------------------------------------------------
@@ -153,12 +118,12 @@ thread_local! {
 /// The alpha byte of an RGBA frame is ignored; a caller decides whether a
 /// transparent frame is eligible for detection.
 pub fn detect_ogsov(
+    model: &OgsovModel,
     pixels: &[u8],
     width: usize,
     height: usize,
     channels: usize,
 ) -> Result<ogsov::OgsovPrediction> {
-    let model = embedded_ogsov().ok_or_else(|| missing_model(assets::OGSOV_ASSET))?;
     OGSOV_SESSION.with(|session| {
         let mut session = session.borrow_mut();
         let session = session.get_or_insert_with(OgsovSession::new);
@@ -184,12 +149,12 @@ pub fn detect_ogsov(
 /// Run OGSOX on an interleaved RGB (`channels = 3`) or RGBA (`channels = 4`)
 /// frame, using this thread's reusable workspace.
 pub fn detect_ogsox(
+    model: &OgsoxModel,
     pixels: &[u8],
     width: usize,
     height: usize,
     channels: usize,
 ) -> Result<ogsox::OgsoxPrediction> {
-    let model = embedded_ogsox().ok_or_else(|| missing_model(assets::OGSOX_ASSET))?;
     OGSOX_SESSION.with(|session| {
         let mut session = session.borrow_mut();
         let session = session.get_or_insert_with(OgsoxSession::new);
@@ -206,13 +171,6 @@ pub fn detect_ogsox(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_missing_model_is_reported_clearly() {
-        let error = missing_model("ogsov.bin");
-        let message = error.to_string();
-        assert!(message.contains("ogsov.bin"), "{message}");
-    }
 
     #[test]
     fn interleaved_rgb_and_rgba_agree() {

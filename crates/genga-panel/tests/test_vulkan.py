@@ -170,7 +170,9 @@ def test_deblur_formats(device: gpu.Device, method: int, depth: int, color: str)
 
 @pytest.mark.parametrize("kind", ["gray", "near_gray", "gradient", "spot_color", "noise"])
 @pytest.mark.parametrize("channels", [3, 4])
-def test_color_predictions_match_cpu(device: gpu.Device, kind: str, channels: int) -> None:
+def test_color_predictions_match_cpu(
+    device: gpu.Device, color_models: dict[str, color.Model], kind: str, channels: int
+) -> None:
     if kind in ("gradient", "spot_color"):
         # Overlapping tiles and rows whose RGB data needs padding.
         height, width = 517, 529
@@ -195,16 +197,9 @@ def test_color_predictions_match_cpu(device: gpu.Device, kind: str, channels: in
         rgb = np.concatenate((rgb, alpha), axis=-1)
     image = rgb[:, ::-1]
     resident = device.upload(image)
-    for available, detect in (
-        (color.ogsov_available, color.detect_ogsov),
-        (color.ogsox_available, color.detect_ogsox),
-    ):
-        if not available():
-            with pytest.raises(RuntimeError, match="model asset"):
-                detect(resident)
-            continue
-        expected = detect(image)
-        actual = detect(resident)
+    for model in color_models.values():
+        expected = model.detect(image)
+        actual = model.detect(resident)
         assert actual.fast_gray == expected.fast_gray == (kind == "gray")
         assert actual.is_color == expected.is_color
         assert actual.score == expected.score
@@ -214,16 +209,16 @@ def test_color_predictions_match_cpu(device: gpu.Device, kind: str, channels: in
             assert actual.probabilities == expected.probabilities
 
 
-def test_color_vulkan_formats(device: gpu.Device) -> None:
+def test_color_vulkan_formats(device: gpu.Device, color_models: dict[str, color.Model]) -> None:
+    ogsov = color_models["OGSOV"]
     gray = device.upload(np.zeros((1, 1), dtype=np.uint8))
     with pytest.raises(ValueError, match="RGB or RGBA"):
-        color.detect_ogsov(gray)
+        ogsov.detect(gray)
     wide = device.upload(np.zeros((1, 1, 3), dtype=np.uint16), bit_depth=10)
     with pytest.raises(ValueError, match="uint8"):
-        color.detect_ogsox(wide)
+        color_models["OGSOX"].detect(wide)
     small_rgb = device.upload(np.zeros((1, 1, 3), dtype=np.uint8))
-    if color.ogsov_available():
-        assert color.detect_ogsov(small_rgb).fast_gray
-        tiny_color = device.upload(np.array([[[0, 1, 2]]], dtype=np.uint8))
-        with pytest.raises(ValueError, match="needs more than 17 pixels"):
-            color.detect_ogsov(tiny_color)
+    assert ogsov.detect(small_rgb).fast_gray
+    tiny_color = device.upload(np.array([[[0, 1, 2]]], dtype=np.uint8))
+    with pytest.raises(ValueError, match="needs more than 17 pixels"):
+        ogsov.detect(tiny_color)

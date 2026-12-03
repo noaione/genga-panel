@@ -5,14 +5,20 @@ use std::sync::{Arc, Mutex};
 use mangacolor::lookup::LookupTable;
 use mangacolor::ogsov::{self, HISTOGRAM_LEN, OgsovPrediction, OgsovScratch};
 use mangacolor::ogsox::{self, OgsoxPrediction, OgsoxScratch, TileAggregates};
+use mangacolor::{Model, OgsovModel, OgsoxModel, Prediction};
 
 use crate::runtime::{Buffer, Grid, Pipeline, Readback, Runtime};
 use crate::{Device, Error, Plane, Result};
 
 #[derive(Default)]
 pub(super) struct Cache {
-    shared: Mutex<Option<Arc<Shared>>>,
+    shared: Mutex<Vec<LookupEntry>>,
     ogsox: Mutex<Option<Arc<Ogsox>>>,
+}
+
+struct LookupEntry {
+    source: Arc<LookupTable>,
+    shared: Arc<Shared>,
 }
 
 struct Shared {
@@ -27,16 +33,34 @@ struct Ogsox {
 }
 
 impl Cache {
-    fn shared(&self, runtime: &Runtime, lookup: &LookupTable) -> Result<Arc<Shared>> {
+    fn shared(&self, runtime: &Runtime, source: &Arc<LookupTable>) -> Result<Arc<Shared>> {
         let mut cache = self.shared.lock().map_err(|_| Error::ColorResources)?;
-        if let Some(shared) = cache.as_ref() {
-            return Ok(Arc::clone(shared));
+        if let Some(entry) = cache
+            .iter()
+            .find(|entry| Arc::ptr_eq(&entry.source, source))
+        {
+            return Ok(Arc::clone(&entry.shared));
         }
-        // Both models share the same membership table.
-        let lookup = runtime.resident_words(pack_lookup(lookup.words()).into_iter())?;
-        let histogram = Pipeline::new(&runtime.core, include_bytes!("../shaders/ogsov.spv"), 3, 6)?;
-        let shared = Arc::new(Shared { lookup, histogram });
-        *cache = Some(Arc::clone(&shared));
+        let shared = match cache.iter().find(|entry| entry.source.same_content(source)) {
+            Some(entry) => Arc::clone(&entry.shared),
+            None => Arc::new(Shared {
+                lookup: runtime.resident_words(pack_lookup(source.words()).into_iter())?,
+                histogram: Pipeline::new(
+                    &runtime.core,
+                    include_bytes!("../shaders/ogsov.spv"),
+                    3,
+                    6,
+                )?,
+            }),
+        };
+        // Keep device memory bounded when callers load new models repeatedly.
+        if cache.len() == 2 {
+            cache.remove(0);
+        }
+        cache.push(LookupEntry {
+            source: Arc::clone(source),
+            shared: Arc::clone(&shared),
+        });
         Ok(shared)
     }
 
@@ -90,11 +114,26 @@ thread_local! {
 }
 
 impl Device {
-    /// Classify packed uint8 RGB or RGBA with the embedded OGSOV model.
-    pub fn detect_ogsov(&self, plane: &Plane, channels: u32) -> Result<OgsovPrediction> {
+    /// Classify packed uint8 RGB or RGBA with a loaded model.
+    pub fn detect_color(&self, model: &Model, plane: &Plane, channels: u32) -> Result<Prediction> {
+        match model {
+            Model::Ogsov(model) => self
+                .detect_ogsov(model, plane, channels)
+                .map(Prediction::Ogsov),
+            Model::Ogsox(model) => self
+                .detect_ogsox(model, plane, channels)
+                .map(Prediction::Ogsox),
+        }
+    }
+
+    /// Classify packed uint8 RGB or RGBA with OGSOV.
+    pub fn detect_ogsov(
+        &self,
+        model: &OgsovModel,
+        plane: &Plane,
+        channels: u32,
+    ) -> Result<OgsovPrediction> {
         let (width, height) = self.color_dimensions(plane, channels)?;
-        let model = mangacolor::embedded_ogsov()
-            .ok_or_else(|| mangacolor::missing_model(mangacolor::assets::OGSOV_ASSET))?;
         let core = &self.0.core;
         let shared = self.0.color.shared(&self.0, &model.lookup)?;
         let readback = Readback::new(core, ((HISTOGRAM_LEN + 1) * 4) as u64)?;
@@ -136,11 +175,14 @@ impl Device {
         })?
     }
 
-    /// Classify packed uint8 RGB or RGBA with the embedded OGSOX model.
-    pub fn detect_ogsox(&self, plane: &Plane, channels: u32) -> Result<OgsoxPrediction> {
+    /// Classify packed uint8 RGB or RGBA with OGSOX.
+    pub fn detect_ogsox(
+        &self,
+        model: &OgsoxModel,
+        plane: &Plane,
+        channels: u32,
+    ) -> Result<OgsoxPrediction> {
         let (width, height) = self.color_dimensions(plane, channels)?;
-        let model = mangacolor::embedded_ogsox()
-            .ok_or_else(|| mangacolor::missing_model(mangacolor::assets::OGSOX_ASSET))?;
         let core = &self.0.core;
         let shared = self.0.color.shared(&self.0, &model.lookup)?;
         let kernels = self.0.color.ogsox(&self.0)?;

@@ -28,10 +28,6 @@ pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 nimages = { git = "https://github.com/noaione/vs-nimages", rev = "bcb615987fed0dd48ad9b771fa097b4332d6af6d" }
 ash = "0.38"
 
-# Color detection
-npyz = "0.9.1"
-zip = { version = "9", default-features = false, features = ["deflate", "deflate64"] }
-
 # Benching/golden slop
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 serde = { version = "1", features = ["derive"] }

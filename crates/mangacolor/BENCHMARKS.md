@@ -1,40 +1,17 @@
 # mangacolor — validation and benchmarks
 
-The CPU port of `vs-mangacolor`'s two models, embedded in yosh.  Everything
-here is a development aid; the app only needs the crate.
+The CPU port of the two `vs-mangacolor` models.
 
-## Weights
-
-The build script converts the source weights into the two embedded assets.  It
-looks for them, in order, via an environment variable, in the crate directory,
-then in the workspace root:
-
-| input | env var | file |
-| --- | --- | --- |
-| OGSOV MLPs + shared lookup | `OGSOV_WEIGHTS_PATH` | `ogsov_weights.npz` |
-| OGSOX heads | `OGSOX_WEIGHTS_PATH` | `ogsox_classifier_optimized.onnx` |
-| optional OGSOX lookup cross-check | `OGSOX_LOOKUP_PATH` | `ogsox_lookup_table.npz` |
-
-Missing weights are a supported state: the crate builds without a model and
-`ogsov_available()` / `ogsox_available()` report `false`.  A malformed file
-that *is* present fails the build with a message naming the tensor.
-
-CI (the test, release and artifact workflows) does the same thing as the
-`vs-mangacolor` CI:
-they download one zip holding `ogsov.npz`, `ogsox_classifier_optimized.onnx`
-and `ogsox_lookup_table.npz` from the `MANGACOLOR_WEIGHTS_URL` secret
-(`OGSOV_WEIGHTS_URL` is accepted as a fallback), unpack it by basename into
-this crate's directory, and let the build script generate the assets.
-
-The generated assets are byte-identical to `vs-mangacolor`'s
-`assets/{ogsov,ogsox}.bin` (verified by `sha256sum` when the port landed).
+Pack both models using the steps in [MODELS.md](MODELS.md) before benchmarking.
+The two payloads match the upstream `assets/{ogsov,ogsox}.bin` byte for byte.
 
 ## Parity with the references
 
 `examples/parity.rs` classifies a raw interleaved RGB file:
 
 ```sh
-cargo run --release -p mangacolor --example parity -- page.rgb 1025 777
+cargo run --release -p mangacolor --example parity -- \
+  /path/to/models/ogsov-v1.mclrpack page.rgb 1025 777
 ```
 
 The Python references in `../vs-mangacolor/tests/references/` take the same
@@ -52,7 +29,8 @@ tiling):
 ## Benchmarks
 
 ```sh
-MANGACOLOR_BENCH_SIZES=1024,2048 cargo bench -p mangacolor --bench detect
+MANGACOLOR_BENCH_MODELS=/path/to/models MANGACOLOR_BENCH_SIZES=1024,2048 \
+  cargo bench -p mangacolor --bench detect
 ```
 
 Both models run on generated RGB canvases. The benchmark measures the one-pass

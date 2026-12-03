@@ -10,9 +10,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - Detect spreads and score seams from decoded pages with `genga_panel.spreads`.
   Reuse cached edge features, including caches from `mangaspreads`.
-- Classify decoded RGB and RGBA pages with OGSOV and OGSOX through
-  `genga_panel.color`, including Vulkan frames in builds with the
-  `vulkan` feature.
+- Load OGSOV and OGSOX from `.mclrpack` files through `genga_panel.color`
+  and classify decoded RGB and RGBA pages, including Vulkan frames in
+  builds with the `vulkan` feature.
 - Find page and book peaks with `genga_panel.peaks` and analyze gray shades with
   `genga_panel.gray_shades`.
 - Adjust levels, posterize, and deblur decoded pages with `genga_panel.levels`,

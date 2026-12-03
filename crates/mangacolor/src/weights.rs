@@ -290,7 +290,7 @@ impl<'a> Reader<'a> {
     /// Decode `count` little-endian float32 values, rejecting non-finite ones.
     ///
     /// The bytes are decoded explicitly instead of being reinterpreted, so no
-    /// alignment assumption is made about the embedded asset.
+    /// alignment assumption is made about the asset.
     fn floats(&mut self, count: usize) -> Result<Box<[f32]>> {
         let bytes = self.take(count * 4)?;
         let mut values = Vec::with_capacity(count);
@@ -458,8 +458,8 @@ pub fn unify_lookup(ogsov: &mut OgsovModel, ogsox: &mut OgsoxModel) -> Result<bo
     }
     if !ogsov.lookup.same_content(&ogsox.lookup) {
         return Err(Error::asset(
-            "ogsov.bin/ogsox.bin",
-            "the two assets carry different lookup tables",
+            "OGSOV/OGSOX",
+            "the models carry different lookup tables",
         ));
     }
     ogsox.lookup = Arc::clone(&ogsov.lookup);
