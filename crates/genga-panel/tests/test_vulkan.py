@@ -10,7 +10,18 @@ from genga_panel import color, deblur, gpu, gray_shades, levels, peaks, posteriz
 def device() -> gpu.Device:
     if not gpu.is_built():
         pytest.skip("requires a Vulkan-enabled wheel")
-    return gpu.Device()
+    try:
+        return gpu.Device()
+    except RuntimeError as error:
+        reason = str(error)
+        unavailable = (
+            "could not load Vulkan:",
+            "no Vulkan 1.1 compute device",
+            "Vulkan returned Unable to find a Vulkan driver",
+        )
+        if not reason.startswith(unavailable):
+            raise
+        pytest.skip(reason)
 
 
 def test_cpu_build_reports_vulkan_status() -> None:
