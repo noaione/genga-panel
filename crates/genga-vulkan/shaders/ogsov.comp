@@ -1,5 +1,6 @@
 // Adapted from vs-mangacolor 9929cfc, src/gpu.rs. MIT.
 #version 460
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer RGB { uint words[]; } rgb;
@@ -14,6 +15,8 @@ layout(push_constant) uniform Params {
     uint min_spread;
     uint hits_bin;
 } p;
+
+#include "color_lookup.glsl"
 
 const uint SLOT_EMPTY = 0xFFFFFFFFu;
 shared uint gray_total;
@@ -39,8 +42,7 @@ void count_rgb(uint r, uint g, uint b, inout uint grays, inout uint hits) {
         atomicAdd(hist.words[d2], 1u);
     }
     if (max(r, max(g, b)) - min(r, min(g, b)) >= p.min_spread) {
-        uint i = (b << 16u) | (g << 8u) | r;
-        hits += (lut.words[i >> 5u] >> (i & 31u)) & 1u;
+        hits += color_hit(r, g, b);
     }
 }
 

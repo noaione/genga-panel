@@ -1,5 +1,6 @@
 // Adapted from vs-mangacolor 9929cfc, src/gpu.rs. MIT.
 #version 460
+#extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer RGB { uint words[]; } rgb;
@@ -14,6 +15,8 @@ layout(push_constant) uniform Params {
     uint channels;
     uint min_spread;
 } p;
+
+#include "color_lookup.glsl"
 
 shared uint group_has_color;
 
@@ -44,8 +47,7 @@ void main() {
             has_color = 1u;
             value = chroma.words[d2];
             if (max(r, max(g, b)) - min(r, min(g, b)) >= p.min_spread) {
-                uint index = (b << 16u) | (g << 8u) | r;
-                value |= ((lut.words[index >> 5u] >> (index & 31u)) & 1u) << 31u;
+                value |= color_hit(r, g, b) << 31u;
             }
         }
         // The chroma is nonnegative, so the sign bit can carry the lookup hit.

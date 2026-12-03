@@ -1,11 +1,12 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use mangacolor::lookup::LookupTable;
 use mangacolor::ogsov::{self, HISTOGRAM_LEN, OgsovPrediction, OgsovScratch};
 use mangacolor::ogsox::{self, OgsoxPrediction, OgsoxScratch, TileAggregates};
 
-use crate::runtime::{Buffer, Core, Grid, Pipeline, Readback};
+use crate::runtime::{Buffer, Grid, Pipeline, Readback, Runtime};
 use crate::{Device, Error, Plane, Result};
 
 #[derive(Default)]
@@ -26,36 +27,61 @@ struct Ogsox {
 }
 
 impl Cache {
-    fn shared(&self, core: &Arc<Core>, lookup: &LookupTable) -> Result<Arc<Shared>> {
+    fn shared(&self, runtime: &Runtime, lookup: &LookupTable) -> Result<Arc<Shared>> {
         let mut cache = self.shared.lock().map_err(|_| Error::ColorResources)?;
         if let Some(shared) = cache.as_ref() {
             return Ok(Arc::clone(shared));
         }
-        // Both embedded models share the same bitset. The shader reads each
-        // 64-bit word as its low and high 32-bit halves.
-        let lookup = Buffer::words(
-            core,
-            (0..lookup.words().len() * 2).map(|i| (lookup.words()[i / 2] >> (32 * (i % 2))) as u32),
-        )?;
-        let histogram = Pipeline::new(core, include_bytes!("../shaders/ogsov.spv"), 3, 6)?;
+        // Both models share the same membership table.
+        let lookup = runtime.resident_words(pack_lookup(lookup.words()).into_iter())?;
+        let histogram = Pipeline::new(&runtime.core, include_bytes!("../shaders/ogsov.spv"), 3, 6)?;
         let shared = Arc::new(Shared { lookup, histogram });
         *cache = Some(Arc::clone(&shared));
         Ok(shared)
     }
 
-    fn ogsox(&self, core: &Arc<Core>) -> Result<Arc<Ogsox>> {
+    fn ogsox(&self, runtime: &Runtime) -> Result<Arc<Ogsox>> {
         let mut cache = self.ogsox.lock().map_err(|_| Error::ColorResources)?;
         if let Some(ogsox) = cache.as_ref() {
             return Ok(Arc::clone(ogsox));
         }
         let ogsox = Arc::new(Ogsox {
-            chroma: Buffer::words(core, ogsox::chroma_table())?,
-            gather: Pipeline::new(core, include_bytes!("../shaders/ogsox_gather.spv"), 4, 5)?,
-            reduce: Pipeline::new(core, include_bytes!("../shaders/ogsox_reduce.spv"), 3, 3)?,
+            chroma: runtime.resident_words(ogsox::chroma_table())?,
+            gather: Pipeline::new(
+                &runtime.core,
+                include_bytes!("../shaders/ogsox_gather.spv"),
+                4,
+                5,
+            )?,
+            reduce: Pipeline::new(
+                &runtime.core,
+                include_bytes!("../shaders/ogsox_reduce.spv"),
+                3,
+                3,
+            )?,
         });
         *cache = Some(Arc::clone(&ogsox));
         Ok(ogsox)
     }
+}
+
+// Two 16-bit row indices per word, followed by each distinct 256-bit row.
+fn pack_lookup(words: &[u64]) -> Vec<u32> {
+    let rows = words.as_chunks::<4>().0;
+    let mut packed = vec![0; rows.len().div_ceil(2)];
+    let mut dictionary = HashMap::new();
+    for (index, &row) in rows.iter().enumerate() {
+        let next = dictionary.len() as u32;
+        let slot = *dictionary.entry(row).or_insert_with(|| {
+            packed.extend(
+                row.into_iter()
+                    .flat_map(|word| [word as u32, (word >> 32) as u32]),
+            );
+            next
+        });
+        packed[index / 2] |= slot << (16 * (index % 2));
+    }
+    packed
 }
 
 thread_local! {
@@ -70,7 +96,7 @@ impl Device {
         let model = mangacolor::embedded_ogsov()
             .ok_or_else(|| mangacolor::missing_model(mangacolor::assets::OGSOV_ASSET))?;
         let core = &self.0.core;
-        let shared = self.0.color.shared(core, &model.lookup)?;
+        let shared = self.0.color.shared(&self.0, &model.lookup)?;
         let readback = Readback::new(core, ((HISTOGRAM_LEN + 1) * 4) as u64)?;
         let grid = Grid::new(width.div_ceil(4) * height);
         self.0.compute(1, |batch| {
@@ -116,8 +142,8 @@ impl Device {
         let model = mangacolor::embedded_ogsox()
             .ok_or_else(|| mangacolor::missing_model(mangacolor::assets::OGSOX_ASSET))?;
         let core = &self.0.core;
-        let shared = self.0.color.shared(core, &model.lookup)?;
-        let kernels = self.0.color.ogsox(core)?;
+        let shared = self.0.color.shared(&self.0, &model.lookup)?;
+        let kernels = self.0.color.ogsox(&self.0)?;
         let samples = Buffer::scratch(core, (u64::from(width) * u64::from(height) + 1) * 4)?;
         let origins = ogsox::tile_origins(width as usize, height as usize);
         let tiles = Buffer::words(
@@ -199,5 +225,28 @@ fn tile_aggregates(words: &[u32; 32]) -> TileAggregates {
         squared_lanes: std::array::from_fn(|lane| f32::from_bits(lanes[lane][1])),
         maximum: f32::from_bits(lanes.iter().map(|lane| lane[2]).max().unwrap_or(0)),
         hits: lanes.iter().map(|lane| lane[3]).sum(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pack_lookup;
+
+    #[test]
+    fn packed_lookup_deduplicates_without_changing_membership() {
+        let split = [1, 0, 1 << 31, 1 << 63];
+        let rows = [[0; 4], split, [u64::MAX; 4], [0; 4], split];
+        let packed = pack_lookup(rows.as_flattened());
+        let first_row = rows.len().div_ceil(2);
+        assert_eq!(packed.len(), first_row + 3 * 8);
+        for (index, row) in rows.iter().enumerate() {
+            let slot = (packed[index / 2] >> (16 * (index % 2))) & 0xffff;
+            for red in 0..256 {
+                let offset = first_row + slot as usize * 8 + red / 32;
+                let hit = (packed[offset] >> (red % 32)) & 1;
+                let expected = (row[red / 64] >> (red % 64)) & 1;
+                assert_eq!(u64::from(hit), expected);
+            }
+        }
     }
 }

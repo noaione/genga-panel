@@ -225,12 +225,17 @@ impl Buffer {
             HOST_COHERENT,
             Memory::empty(),
         )?;
-        buffer.write(|target| {
+        buffer.write_words(words)?;
+        Ok(buffer)
+    }
+
+    fn write_words(&mut self, words: impl ExactSizeIterator<Item = u32>) -> Result<()> {
+        debug_assert_eq!(self.size, words.len() as u64 * 4);
+        self.write(|target| {
             for (slot, word) in target.as_chunks_mut::<4>().0.iter_mut().zip(words) {
                 *slot = word.to_le_bytes();
             }
-        })?;
-        Ok(buffer)
+        })
     }
 
     pub(super) fn staging(core: &Arc<Core>, size: u64, readback: bool) -> Result<Self> {
@@ -739,6 +744,23 @@ impl Runtime {
             }
             Ok(())
         })
+    }
+
+    /// Initialize an immutable lookup in device-local memory.
+    pub(super) fn resident_words(
+        &self,
+        words: impl ExactSizeIterator<Item = u32>,
+    ) -> Result<Buffer> {
+        let size = words.len() as u64 * 4;
+        let mut buffer = Buffer::plane(&self.core, size)?;
+        if buffer.is_direct() {
+            buffer.write_words(words)?;
+        } else {
+            let mut staging = Buffer::staging(&self.core, size, false)?;
+            staging.write_words(words)?;
+            self.copy(&staging, &buffer, false)?;
+        }
+        Ok(buffer)
     }
 
     pub(super) fn map(&self, inputs: &[&Plane], table: &[u32]) -> Result<Vec<Plane>> {
