@@ -135,9 +135,8 @@ impl LookupTable {
 
     /// Whether two decoded tables are bit-identical.
     ///
-    /// The two generated assets carry the same table; the runtime shares one
-    /// allocation only after this check, never on the assumption that the
-    /// exporter's manifest said so.
+    /// The runtime can share one allocation when the decoded tables pass this
+    /// check.
     pub fn same_content(&self, other: &LookupTable) -> bool {
         self.min_spread == other.min_spread
             && self.true_entries == other.true_entries

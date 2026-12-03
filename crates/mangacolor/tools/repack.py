@@ -8,8 +8,7 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
+import lzma
 import struct
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -20,6 +19,9 @@ from google.protobuf.message import DecodeError
 from onnx import numpy_helper
 
 LOOKUP_SHAPE = (256, 256, 256)
+CONTAINER_MAGIC = b"MCLR"
+CONTAINER_VERSION = 1
+XZ_FILTER = {"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": 8 << 20}
 OGSOV_LAYERS = ((0, 512, 32), (3, 512, 512), (6, 1, 512))
 OGSOX_SHAPES = {
     "W1": (256, 9),
@@ -73,24 +75,26 @@ def read_tensor(array: np.ndarray, shape: tuple[int, ...], label: str, *, item_s
         values = np.ascontiguousarray(array, dtype="<f4")
     if not np.isfinite(values).all():
         raise ValueError(f"{label}: parameters must be finite in float32")
+    if array.itemsize > values.itemsize and not np.array_equal(array, values):
+        raise ValueError(f"{label}: parameters cannot be represented exactly in float32")
     return values
 
 
-def read_ogsov(source: Path) -> dict[str, np.ndarray]:
-    tensors = {}
+def read_ogsov(source: Path) -> list[np.ndarray]:
+    tensors = []
     with np.load(source, allow_pickle=False) as arrays:
         for classifier in range(5):
             for layer, rows, columns in OGSOV_LAYERS:
                 for suffix, shape in (("weight", (rows, columns)), ("bias", (rows,))):
                     name = f"{classifier}.{layer}.{suffix}"
-                    tensors[name] = read_tensor(arrays[name], shape, f"{source}: {name}", item_sizes=(4, 8))
+                    tensors.append(read_tensor(arrays[name], shape, f"{source}: {name}", item_sizes=(4, 8)))
     return tensors
 
 
-def read_ogsox(source: Path) -> dict[str, np.ndarray]:
+def read_ogsox(source: Path) -> list[np.ndarray]:
     graph = onnx.load(source, load_external_data=False).graph
     initializers = {tensor.name: tensor for tensor in graph.initializer}
-    tensors = {}
+    tensors = []
     for head, value in enumerate((93, 128, 162, 196, 230)):
         for index, (name, shape) in enumerate(OGSOX_SHAPES.items()):
             initializer = {
@@ -104,7 +108,7 @@ def read_ogsox(source: Path) -> dict[str, np.ndarray]:
             source_shape = (*shape, 1) if name == "Wa2" else shape
             values = read_tensor(numpy_helper.to_array(tensor), source_shape, label, item_sizes=(4,))
             # Wa1 is stored input-major. Wa2's only column is the stored vector.
-            tensors[f"{head}.{name}"] = values.reshape(shape)
+            tensors.append(values)
     return tensors
 
 
@@ -112,51 +116,29 @@ def pack_model(
     family: str,
     magic: bytes,
     format_version: int,
-    tensors: dict[str, np.ndarray],
+    tensors: list[np.ndarray],
     mask: np.ndarray,
-    sources: dict[str, Path],
     *,
     revision: int,
 ) -> tuple[str, bytes]:
     min_spread, lookup = encode_lookup(mask)
-    payload = bytearray(struct.pack("<4sII", magic, format_version, min_spread))
-    entries = []
-    for name, values in tensors.items():
-        entries.append({"name": name, "shape": list(values.shape), "offset": len(payload), "bytes": values.nbytes})
-        payload.extend(values.tobytes(order="C"))
-
-    lookup_offset = len(payload)
-    payload.extend(lookup)
-    source_metadata = {}
-    for role, path in sources.items():
-        with path.open("rb") as source:
-            source_metadata[role] = {"file": path.name, "sha256": hashlib.file_digest(source, "sha256").hexdigest()}
-    manifest = {
-        "schema_version": 1,
-        "model": {"family": family, "revision": revision},
-        "payload": {
-            "magic": magic.decode("ascii"),
-            "format_version": format_version,
-            "bytes": len(payload),
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        },
-        "parameters": {"dtype": "<f4", "order": "C", "tensors": entries},
-        "lookup": {
-            "shape": LOOKUP_SHAPE,
-            "axes": ["blue", "green", "red"],
-            "order": "C",
-            "encoding": "alternating-false-true-rle",
-            "dtype": "<u4",
-            "run_count_offset": lookup_offset,
-            "runs_offset": lookup_offset + 4,
-            "run_count": (len(lookup) - 4) // 4,
-            "min_spread": min_spread,
-        },
-        "sources": source_metadata,
-    }
-    metadata = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
-    header = struct.pack("<4s4sIII", b"MCLR", magic, 1, revision, len(metadata))
-    return f"{family}-v{revision}.mclrpack", header + metadata + payload
+    parameters = b"".join(values.tobytes(order="C") for values in tensors)
+    planes = np.frombuffer(parameters, dtype=np.uint8).reshape(-1, 4).T.copy()
+    # Move each exponent to its own byte without changing any float32 bits.
+    fraction_sign = (planes[2] & 0x7F) | (planes[3] & 0x80)
+    planes[3] = (planes[3] << 1) | (planes[2] >> 7)
+    planes[2] = fraction_sign
+    reordered = planes.tobytes() + lookup
+    payload = min(
+        (lzma.compress(reordered, check=lzma.CHECK_CRC32, filters=[{**XZ_FILTER, "lc": lc}]) for lc in (0, 3)),
+        key=len,
+    )
+    if len(payload) < len(parameters) + len(lookup):
+        format_version += 1
+    else:
+        payload = parameters + lookup
+    header = struct.pack("<4sI4sII", CONTAINER_MAGIC, CONTAINER_VERSION, magic, format_version, min_spread)
+    return f"{family}-v{revision}.mclrpack", header + payload
 
 
 def write_pack(path: Path, packed: bytes) -> None:
@@ -185,32 +167,20 @@ def main() -> None:
     try:
         ogsov_mask = read_mask(ogsov) if args.model != "ogsox" else None
         if ogsov_mask is not None:
-            packages.append(
-                pack_model("ogsov", b"OGSV", 1, read_ogsov(ogsov), ogsov_mask, {"weights": ogsov}, revision=1)
-            )
+            packages.append(pack_model("ogsov", b"OGSV", 1, read_ogsov(ogsov), ogsov_mask, revision=1))
         if args.model != "ogsov":
             lookup_source = lookup if lookup.is_file() else ogsov
             ogsox_mask = ogsov_mask if lookup_source == ogsov and ogsov_mask is not None else read_mask(lookup_source)
             if ogsov_mask is not None and not np.array_equal(ogsov_mask, ogsox_mask):
                 raise ValueError(f"{ogsov} and {lookup} have different mask_lookup tables")
-            packages.append(
-                pack_model(
-                    "ogsox",
-                    b"OGSX",
-                    2,
-                    read_ogsox(ogsox),
-                    ogsox_mask,
-                    {"weights": ogsox, "lookup": lookup_source},
-                    revision=1,
-                )
-            )
+            packages.append(pack_model("ogsox", b"OGSX", 2, read_ogsox(ogsox), ogsox_mask, revision=1))
 
         args.output.mkdir(parents=True, exist_ok=True)
         for name, packed in packages:
             path = args.output / name
             write_pack(path, packed)
             print(f"{path} ({len(packed)} bytes)")
-    except (OSError, KeyError, ValueError, DecodeError) as error:
+    except (OSError, KeyError, ValueError, DecodeError, lzma.LZMAError) as error:
         parser.error(str(error))
 
 

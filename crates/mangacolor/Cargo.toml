@@ -11,6 +11,7 @@ rust-version.workspace = true
 description = "CPU manga colour-page detection: OGSOV (colourfulness histogram + five MLPs) and OGSOX (512² tiling + five attention heads)"
 
 [dependencies]
+lzma-rust2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

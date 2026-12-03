@@ -33,36 +33,56 @@ agree. Use `--model ogsov` or `--model ogsox` to pack an individual model.
 
 ## File layout
 
-Integers use little-endian byte order. The 20-byte header uses the layout
-`<4s4sIII` and is followed by a UTF-8 JSON manifest and the binary payload.
+Integers and floats use little-endian byte order. The 8-byte container
+header precedes the 12-byte model header. Together they use `<4sI4sII`.
 
 | Offset | Field | Value |
 | --- | --- | --- |
 | 0 | Container magic | `MCLR` |
-| 4 | Model family tag | `OGSV` or `OGSX` |
-| 8 | Container version | `1` |
-| 12 | Model revision | `1` for each current model |
-| 16 | Manifest length | Byte count, up to 1 MiB |
-| 20 | Manifest | UTF-8 JSON |
-| 20 + manifest length | Payload | Model parameters and lookup |
+| 4 | Container version | `1` |
+| 8 | Model magic | `OGSV` for OGSOV, `OGSX` for OGSOX |
+| 12 | Model layout version | `OGSV` v1 or v2, `OGSX` v2 or v3 |
+| 16 | Minimum channel spread | Smallest spread among lookup hits, or `256` for an empty lookup |
+| 20 | Body | Parameters followed by the lookup, encoded as described below |
 
-The manifest records the payload format and SHA-256 digest, the source file
-names and digests, and each tensor's name, shape, byte length and offset.
-Tensor offsets are relative to the start of the payload. Parameters are
-little-endian float32 in C order, with OGSOX `Wa1` shaped `(16, 64)` in
-input-major order. The manifest also describes the run-length lookup,
-including its offsets, shape and axis order. Read `run_count` little-endian
-`u32` lengths at `runs_offset`, alternating false and true from the first run,
-and reshape the resulting values to `(256, 256, 256)` in blue, green, red order.
+The container version controls framing. The model magic and layout version
+determine the parameter order, shapes and body encoding. The current layouts
+all describe the first revision of their respective models. OGSOXv2 can use
+its own model magic within the same container version.
 
-The loader uses the fixed header for dispatch and validates the payload's
-magic, format version, sizes, finite parameters and lookup runs. The manifest
-offsets and digests are available to tools that inspect or unpack the file.
+### Parameter order
 
-The container version describes how the file is framed. The model revision
-identifies the inference implementation, and the payload format version
-describes the binary representation of the parameters and lookup. The current
-OGSOX uses model revision `1` with an `OGSX` format-version `2` payload.
-OGSOXv2 can use the same `OGSX` family tag with model revision `2` and ship as
-`ogsox-v2.mclrpack`. Adding it requires a repacker and runtime implementation
-for its model revision.
+All weights are float32 in C order. OGSOV stores five classifiers. Each
+classifier stores the following shapes in order.
+
+| Tensor | Shape |
+| --- | --- |
+| `w1`, `b1` | `(512, 32)`, `(512,)` |
+| `w2`, `b2` | `(512, 512)`, `(512,)` |
+| `w3`, `b3` | `(1, 512)`, `(1,)` |
+
+OGSOX stores five heads extracted from the source ONNX initializers. Each
+head has these tensors in order. `Wa1` is input-major and `Wa2` stores the
+only column of its original `(64, 1)` tensor.
+
+| Tensor | Shape |
+| --- | --- |
+| `W1`, `b1`, `ln1g`, `ln1b` | `(256, 9)`, `(256,)`, `(128,)`, `(128,)` |
+| `W2`, `b2`, `ln2g`, `ln2b` | `(16, 128)`, `(16,)`, `(16,)`, `(16,)` |
+| `Wa1`, `ba1`, `Wa2` | `(16, 64)`, `(64,)`, `(64,)` |
+| `Wc1`, `bc1`, `Wc2`, `bc2` | `(64, 16)`, `(64,)`, `(2, 64)`, `(2,)` |
+
+### Body encoding
+
+`OGSV` v1 and `OGSX` v2 store the parameter bytes directly. `OGSV` v2 and
+`OGSX` v3 store the body in one XZ stream. The first bytes of the decompressed
+stream are four consecutive byte planes. Each plane has one byte per
+parameter, in parameter order. For each IEEE 754 float32 word, the planes
+contain fraction bits 0–7, fraction bits 8–15, fraction bits 16–22 with the
+sign in bit 7, and the eight exponent bits, respectively. This permutation
+preserves all 32 bits. The repacker emits the raw layout if XZ would be larger.
+
+In both encodings the lookup follows the parameters. A `u32` run count is
+followed by that many `u32` lengths. Runs alternate false and true, starting
+with false. They cover exactly `256³` entries in C order with blue, green and
+red axes. The first length can be zero if the table starts true.

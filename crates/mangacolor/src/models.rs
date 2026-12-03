@@ -1,24 +1,28 @@
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use lzma_rust2::XzReader;
+
 use crate::lookup::MASK_ELEMENTS;
-use crate::weights::{self, OGSOV_CLASSIFIER_BYTES, OGSOV_CLASSIFIERS, OGSOV_MAGIC, OGSOX_MAGIC};
+use crate::weights::{
+    self, OGSOV_CLASSIFIER_BYTES, OGSOV_CLASSIFIERS, OGSOV_MAGIC, OGSOV_VERSION, OGSOX_HEAD_FLOATS,
+    OGSOX_HEADS, OGSOX_MAGIC, OGSOX_VERSION,
+};
 use crate::{Error, OgsovModel, OgsoxModel, Result};
 
-const MAGIC: &[u8; 4] = b"MCLR";
+const CONTAINER_MAGIC: &[u8; 4] = b"MCLR";
 const CONTAINER_VERSION: u32 = 1;
-const HEADER_BYTES: usize = 20;
-const MAX_MANIFEST_BYTES: usize = 1 << 20;
-// The largest current model, with up to one lookup run per table entry
-// plus an optional leading false run of length zero.
-const MAX_FILE_BYTES: usize = HEADER_BYTES
-    + MAX_MANIFEST_BYTES
-    + 16
-    + OGSOV_CLASSIFIERS * OGSOV_CLASSIFIER_BYTES
-    + (MASK_ELEMENTS + 1) * 4;
-
-type Decode = fn(&'static str, &[u8]) -> Result<Model>;
+const CONTAINER_HEADER_BYTES: usize = 8;
+const MODEL_HEADER_BYTES: usize = 12;
+const OGSOV_PARAMETER_BYTES: usize = OGSOV_CLASSIFIERS * OGSOV_CLASSIFIER_BYTES;
+const OGSOX_PARAMETER_BYTES: usize = OGSOX_HEADS * OGSOX_HEAD_FLOATS * 4;
+// A run count, followed by at most one run per entry plus a leading empty run.
+const MAX_LOOKUP_BYTES: usize = (MASK_ELEMENTS + 2) * 4;
+const MAX_FILE_BYTES: usize =
+    CONTAINER_HEADER_BYTES + MODEL_HEADER_BYTES + OGSOV_PARAMETER_BYTES + MAX_LOOKUP_BYTES;
+const XZ_MEMORY_LIMIT_KIB: u32 = 16 * 1024;
 
 /// A loaded model. The packed file identifies its family and revision.
 #[derive(Debug)]
@@ -51,45 +55,33 @@ impl Model {
 
     /// Load one model from its packed representation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        if !bytes.starts_with(MAGIC) {
-            return Err(Error::asset("Color model", "expected an MCLR header"));
+        let (magic, rest) = bytes
+            .split_first_chunk::<4>()
+            .ok_or_else(|| Error::asset("Color model", "truncated MCLR header"))?;
+        if magic != CONTAINER_MAGIC {
+            return Err(Error::asset("Color model", "expected MCLR magic"));
         }
-        let (family, decode): (&str, Decode) = match bytes.get(4..8) {
-            Some(tag) if tag == OGSOV_MAGIC => ("OGSOV", |name, data| {
-                weights::load_ogsov(name, data).map(Self::Ogsov)
-            }),
-            Some(tag) if tag == OGSOX_MAGIC => ("OGSOX", |name, data| {
-                weights::load_ogsox(name, data).map(Self::Ogsox)
-            }),
-            _ => return Err(Error::asset("Color model", "unknown model family")),
-        };
-        let header = bytes
-            .get(8..HEADER_BYTES)
-            .ok_or_else(|| Error::asset(family, "truncated MCLR header"))?;
-        let fields = header.as_chunks::<4>().0;
-        let version = u32::from_le_bytes(fields[0]);
-        let revision = u32::from_le_bytes(fields[1]);
-        let manifest_bytes = u32::from_le_bytes(fields[2]) as usize;
+        let (version, model) = rest
+            .split_first_chunk::<4>()
+            .ok_or_else(|| Error::asset("Color model", "truncated MCLR header"))?;
+        let version = u32::from_le_bytes(*version);
         if version != CONTAINER_VERSION {
             return Err(Error::asset(
-                family,
-                format!("MCLR format version {version} is unsupported"),
+                "Color model",
+                format!("unsupported MCLR container version {version}"),
             ));
         }
-        if revision != 1 {
-            return Err(Error::asset(
-                family,
-                format!("model revision {revision} is unsupported"),
-            ));
+        match model.get(..4) {
+            Some(magic) if magic == OGSOV_MAGIC => {
+                let data = unpack("OGSOV", model, OGSOV_VERSION, OGSOV_PARAMETER_BYTES)?;
+                weights::load_ogsov("OGSOV", &data).map(Self::Ogsov)
+            }
+            Some(magic) if magic == OGSOX_MAGIC => {
+                let data = unpack("OGSOX", model, OGSOX_VERSION, OGSOX_PARAMETER_BYTES)?;
+                weights::load_ogsox("OGSOX", &data).map(Self::Ogsox)
+            }
+            _ => Err(Error::asset("Color model", "expected OGSV or OGSX magic")),
         }
-        if manifest_bytes > MAX_MANIFEST_BYTES || bytes.len() > MAX_FILE_BYTES {
-            return Err(Error::asset(family, "packed file exceeds size limits"));
-        }
-        let (manifest, payload) = bytes[HEADER_BYTES..]
-            .split_at_checked(manifest_bytes)
-            .ok_or_else(|| Error::asset(family, "truncated manifest"))?;
-        std::str::from_utf8(manifest).map_err(|_| Error::asset(family, "manifest is not UTF-8"))?;
-        decode(family, payload)
     }
 
     /// The model family name.
@@ -106,4 +98,71 @@ impl Model {
             Self::Ogsov(_) | Self::Ogsox(_) => 1,
         }
     }
+}
+
+fn unpack<'a>(
+    family: &'static str,
+    bytes: &'a [u8],
+    raw_version: u32,
+    parameter_bytes: usize,
+) -> Result<Cow<'a, [u8]>> {
+    let error = |detail: &str| Error::asset(family, detail);
+    let max_body_bytes = parameter_bytes + MAX_LOOKUP_BYTES;
+    if bytes.len() > MODEL_HEADER_BYTES + max_body_bytes {
+        return Err(error("model file is too large"));
+    }
+    let (header, stream) = bytes
+        .split_at_checked(MODEL_HEADER_BYTES)
+        .ok_or_else(|| error("truncated model header"))?;
+    let [magic, version, min_spread] = header.as_chunks::<4>().0 else {
+        unreachable!("model headers have three fields");
+    };
+    let version = u32::from_le_bytes(*version);
+    if version == raw_version {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    if version != raw_version + 1 {
+        return Err(Error::asset(
+            family,
+            format!("unsupported model layout version {version}"),
+        ));
+    }
+
+    let mut decoder = XzReader::new_mem_limit(stream, false, XZ_MEMORY_LIMIT_KIB);
+    let mut body = Vec::new();
+    decoder
+        .by_ref()
+        .take(max_body_bytes as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|err| Error::asset(family, format!("invalid compressed payload: {err}")))?;
+    if body.len() > max_body_bytes {
+        return Err(error("decompressed payload is too large"));
+    }
+    if !decoder.into_inner().is_empty() {
+        return Err(error("trailing bytes after compressed payload"));
+    }
+    let (planes, lookup) = body
+        .split_at_checked(parameter_bytes)
+        .ok_or_else(|| error("truncated parameter bytes"))?;
+
+    let mut raw = Vec::with_capacity(MODEL_HEADER_BYTES + body.len());
+    raw.extend_from_slice(magic);
+    raw.extend_from_slice(&raw_version.to_le_bytes());
+    raw.extend_from_slice(min_spread);
+    let weights = parameter_bytes / 4;
+    let (low, high) = planes.split_at(2 * weights);
+    let (low, mid) = low.split_at(weights);
+    let (fraction_sign, exponent) = high.split_at(weights);
+    for index in 0..weights {
+        let fraction_sign = fraction_sign[index];
+        let exponent = exponent[index];
+        raw.extend_from_slice(&[
+            low[index],
+            mid[index],
+            (fraction_sign & 0x7f) | ((exponent & 1) << 7),
+            (fraction_sign & 0x80) | (exponent >> 1),
+        ]);
+    }
+    raw.extend_from_slice(lookup);
+    Ok(Cow::Owned(raw))
 }

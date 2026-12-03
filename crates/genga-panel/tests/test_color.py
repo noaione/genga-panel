@@ -1,3 +1,4 @@
+import lzma
 import struct
 from pathlib import Path
 
@@ -42,11 +43,30 @@ def test_color_buffers(
 
 
 @pytest.mark.parametrize(
-    ("tag", "revision", "message"),
-    [(b"OGSV", 1, "OGSOV is unusable: .*too short for a header"), (b"OGSX", 2, "OGSOX is unusable: .*revision 2")],
+    ("data", "message"),
+    [
+        (struct.pack("<4sI4s", b"MCLR", 1, b"OGSV"), "OGSOV is unusable: .*truncated model header"),
+        (
+            struct.pack("<4sI4sII", b"MCLR", 1, b"OGSX", 4, 256),
+            "OGSOX is unusable: .*unsupported model layout version 4",
+        ),
+    ],
 )
-def test_model_errors_name_the_family(tmp_path: Path, tag: bytes, revision: int, message: str) -> None:
+def test_model_errors_name_the_family(tmp_path: Path, data: bytes, message: str) -> None:
     path = tmp_path / "renamed.mclrpack"
-    path.write_bytes(struct.pack("<4s4sIII", b"MCLR", tag, 1, revision, 2) + b"{}")
+    path.write_bytes(data)
     with pytest.raises(RuntimeError, match=rf"^{message}"):
         color.load_model(path)
+
+
+def test_model_pack_rejects_incomplete_or_extra_compressed_data(tmp_path: Path) -> None:
+    path = tmp_path / "ogsox.mclrpack"
+    header = struct.pack("<4sI4sII", b"MCLR", 1, b"OGSX", 3, 256)
+    payload = lzma.compress(bytes(5 * 7282 * 4) + struct.pack("<II", 1, 256**3), check=lzma.CHECK_CRC32)
+    for invalid, message in (
+        (payload[:-1], "invalid compressed payload"),
+        (payload + b"extra", "trailing bytes after compressed payload"),
+    ):
+        path.write_bytes(header + invalid)
+        with pytest.raises(RuntimeError, match=rf"^OGSOX is unusable: .*{message}"):
+            color.load_model(path)

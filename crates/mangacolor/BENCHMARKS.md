@@ -3,7 +3,7 @@
 The CPU port of the two `vs-mangacolor` models.
 
 Pack both models using the steps in [MODELS.md](MODELS.md) before benchmarking.
-The two payloads match the upstream `assets/{ogsov,ogsox}.bin` byte for byte.
+Both packs unpack to the same bytes as upstream `assets/{ogsov,ogsox}.bin`.
 
 ## Parity with the references
 
