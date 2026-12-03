@@ -408,6 +408,25 @@ impl Readback {
     pub(super) fn read<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
         self.staging.as_ref().unwrap_or(&self.target).read(read)
     }
+
+    pub(super) fn read_words<T>(&self, read: impl FnOnce(&[u32]) -> T) -> Result<T> {
+        self.read(|bytes| {
+            // SAFETY: readback bytes are initialized and all u32 bit patterns
+            // are valid. align_to checks the mapped pointer's alignment.
+            let (prefix, words, suffix) = unsafe { bytes.align_to::<u32>() };
+            if cfg!(target_endian = "little") && prefix.is_empty() && suffix.is_empty() {
+                read(words)
+            } else {
+                let words = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&word| u32::from_le_bytes(word))
+                    .collect::<Vec<_>>();
+                read(&words)
+            }
+        })
+    }
 }
 
 struct Mapping<'a> {
@@ -653,6 +672,7 @@ pub(super) struct Runtime {
     map: Pipeline,
     pub(super) histogram: Pipeline,
     pub(super) deblur: crate::deblur::Pipelines,
+    pub(super) color: crate::color::Cache,
 }
 
 impl Runtime {
@@ -668,6 +688,7 @@ impl Runtime {
             map,
             histogram,
             deblur,
+            color: crate::color::Cache::default(),
         })
     }
 
@@ -776,11 +797,14 @@ pub(super) struct Grid {
 
 impl Grid {
     pub(super) fn new(units: u32) -> Self {
-        const WORKGROUP: u32 = 64;
-        let groups = units.div_ceil(WORKGROUP).min(65_535);
+        Self::with_local_size(units, 64)
+    }
+
+    pub(super) fn with_local_size(units: u32, local_size: u32) -> Self {
+        let groups = units.div_ceil(local_size).min(65_535);
         Self {
             units,
-            stride: groups * WORKGROUP,
+            stride: groups * local_size,
             groups,
         }
     }
@@ -842,13 +866,18 @@ impl Batch<'_> {
     }
 
     pub(super) fn clear(&self, buffer: &Buffer) {
+        self.clear_prefix(buffer, buffer.size);
+    }
+
+    pub(super) fn clear_prefix(&self, buffer: &Buffer, bytes: u64) {
+        debug_assert!(bytes <= buffer.size && bytes.is_multiple_of(4));
         // SAFETY: the buffer belongs to the batch's device and has transfer
         // usage, and the buffer size is a whole number of words.
         unsafe {
             self.pool
                 .core
                 .raw
-                .cmd_fill_buffer(self.command, buffer.raw, 0, buffer.size, 0);
+                .cmd_fill_buffer(self.command, buffer.raw, 0, bytes, 0);
         }
     }
 

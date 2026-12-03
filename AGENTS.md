@@ -68,6 +68,10 @@ build for CPython 3.14t.
   confidence, the fast-gray flag, and OGSOV's per-classifier probabilities.
   Embed both model assets in release wheels and report missing weights
   clearly for development builds.
+- Use `../vs-mangacolor` as the reference for Vulkan feature extraction.
+  Keep scoring shared with the CPU and preserve OGSOX's eight ordered
+  float32 accumulators per tile. Accept device-resident uint8 RGB and RGBA
+  and return the same predictions as the decoded-buffer APIs.
 - Use only the existing generated RGB inputs for color benchmarks. Generate
   buffers outside timed loops and keep the synthetic cases for both models.
   See `crates/mangacolor/BENCHMARKS.md` for sizes and weights.

@@ -1,5 +1,6 @@
 //! Headless Vulkan runtime for keeping decoded pages resident between filters.
 
+mod color;
 mod deblur;
 mod histogram;
 mod runtime;
@@ -25,6 +26,12 @@ pub enum Error {
     PlaneLimit,
     #[error("the plane belongs to a different Vulkan device")]
     WrongDevice,
+    #[error("Vulkan color detection requires packed uint8 RGB or RGBA")]
+    ColorFormat,
+    #[error(transparent)]
+    ColorModel(#[from] mangacolor::Error),
+    #[error("the Vulkan color resources are unavailable after a previous failure")]
+    ColorResources,
     #[error("unsupported Vulkan sample format")]
     SampleFormat,
     #[error("RGB samples must be within the deblur sample range")]

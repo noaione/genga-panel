@@ -48,8 +48,13 @@ impl Device {
     #[cfg(feature = "vulkan")]
     #[pyo3(signature = (image, *, bit_depth=None))]
     fn upload(&self, image: &Bound<'_, PyAny>, bit_depth: Option<u8>) -> PyResult<GpuFrame> {
-        let frame = Frame::read(image, bit_depth, true)?;
+        let frame = Frame::read_with_channels(image, bit_depth, true, &[1, 3, 4])?;
         let bit_depth = frame.format.depth().unwrap_or(32);
+        if frame.luma_source().shape.channels() == 4 && bit_depth != 8 {
+            return Err(PyTypeError::new_err(
+                "Vulkan RGBA upload requires uint8 samples",
+            ));
+        }
         image.py().detach(|| {
             let planes = frame
                 .planes()
@@ -172,6 +177,14 @@ impl GpuFrame {
         Ok(self.bit_depth)
     }
 
+    pub(crate) fn classify<T>(
+        &self,
+        detect: fn(&genga_vulkan::Device, &genga_vulkan::Plane, u32) -> genga_vulkan::Result<T>,
+    ) -> PyResult<T> {
+        let plane = &self.planes[0];
+        detect(&self.device, &plane.storage, plane.shape.channels() as u32).map_err(to_py_err)
+    }
+
     pub(crate) fn histogram(&self, median: bool) -> PyResult<nimages::histogram::Histogram> {
         let plane = &self.planes[0];
         self.device
@@ -207,6 +220,11 @@ impl GpuFrame {
     }
 
     pub(crate) fn map(&self, table: LookupTable) -> PyResult<Self> {
+        if self.planes[0].shape.channels() == 4 {
+            return Err(PyValueError::new_err(
+                "Vulkan filters require Gray, RGB or YUV",
+            ));
+        }
         let inputs: Vec<_> = self
             .planes
             .iter()
@@ -237,7 +255,9 @@ impl GpuFrame {
 fn to_py_err(error: genga_vulkan::Error) -> PyErr {
     let message = error.to_string();
     match error {
+        genga_vulkan::Error::ColorModel(error) => crate::color::to_py_err(error),
         genga_vulkan::Error::InvalidPlane
+        | genga_vulkan::Error::ColorFormat
         | genga_vulkan::Error::WrongDevice
         | genga_vulkan::Error::SampleFormat
         | genga_vulkan::Error::DeblurSampleRange

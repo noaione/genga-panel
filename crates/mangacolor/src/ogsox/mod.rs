@@ -242,6 +242,18 @@ impl OgsoxScratch {
             + self.logits.capacity() * std::mem::size_of::<f32>()
     }
 
+    fn store_tile(&mut self, tile: usize, aggregates: &TileAggregates) {
+        let (features, statistics) = tile_features(aggregates);
+        self.features[tile * OGSOX_FEATURES..][..OGSOX_FEATURES].copy_from_slice(&features);
+        if let Some(diagnostics) = self.diagnostics.as_mut() {
+            diagnostics.mean.push(statistics.mean);
+            diagnostics.mean_1.push(statistics.mean_1);
+            diagnostics.amax.push(statistics.maximum);
+            diagnostics.ratio.push(statistics.ratio);
+            diagnostics.div.extend_from_slice(&statistics.mask_ratios);
+        }
+    }
+
     fn prepare(&mut self, width: usize, height: usize) {
         self.origins = tile_origins(width, height);
         let tiles = self.origins.len();
@@ -269,6 +281,11 @@ pub fn chroma(red: u8, green: u8, blue: u8) -> f32 {
     let yb = (red + green) * 0.5f32 - blue;
     let squared = dx * dx + yb * yb;
     (squared.sqrt() / 285.0f32).min(1.0f32)
+}
+
+/// Chroma indexed by the integer squared distance used by OGSOV.
+pub fn chroma_table() -> impl ExactSizeIterator<Item = u32> {
+    (0..crate::ogsov::HISTOGRAM_LEN).map(|index| simd::chroma_of_squared_4(index as i32).to_bits())
 }
 
 /// Fill the workspace's feature matrix, one row of nine per tile.
@@ -331,16 +348,7 @@ pub fn extract_tile_features(
             maximum,
             hits,
         };
-        let (features, statistics) = tile_features(&aggregates);
-        scratch.features[tile * OGSOX_FEATURES..][..OGSOX_FEATURES].copy_from_slice(&features);
-
-        if let Some(diagnostics) = scratch.diagnostics.as_mut() {
-            diagnostics.mean.push(statistics.mean);
-            diagnostics.mean_1.push(statistics.mean_1);
-            diagnostics.amax.push(statistics.maximum);
-            diagnostics.ratio.push(statistics.ratio);
-            diagnostics.div.extend_from_slice(&statistics.mask_ratios);
-        }
+        scratch.store_tile(tile, &aggregates);
     }
     Ok(())
 }
@@ -563,6 +571,26 @@ pub fn predict(
 ) -> Result<f32> {
     extract_tile_features(rgb, model, scratch, full_frame, debug)?;
     score(model, scratch, debug)
+}
+
+/// Score tile aggregates supplied in the model's row-major order.
+pub fn score_from_tiles(
+    model: &OgsoxModel,
+    width: usize,
+    height: usize,
+    tiles: impl ExactSizeIterator<Item = TileAggregates>,
+    scratch: &mut OgsoxScratch,
+) -> Result<f32> {
+    scratch.prepare(width, height);
+    if scratch.origins.len() != tiles.len() || width == 0 || height == 0 {
+        return Err(Error::input(
+            "collected tiles do not match the image dimensions",
+        ));
+    }
+    for (i, tile) in tiles.enumerate() {
+        scratch.store_tile(i, &tile);
+    }
+    score(model, scratch, false)
 }
 
 /// What one OGSOX prediction reports.

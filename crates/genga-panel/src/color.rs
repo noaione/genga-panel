@@ -2,9 +2,11 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+#[cfg(feature = "vulkan")]
+use crate::gpu::GpuFrame;
 use crate::pixels::Pixels;
 
-fn to_py_err(error: mangacolor::Error) -> PyErr {
+pub(crate) fn to_py_err(error: mangacolor::Error) -> PyErr {
     let message = error.to_string();
     match error {
         mangacolor::Error::Asset { .. } => PyRuntimeError::new_err(message),
@@ -56,32 +58,58 @@ fn ogsox_available() -> bool {
 /// Run OGSOV on a uint8 RGB or RGBA buffer shaped (H, W, 3|4). Alpha is ignored.
 #[pyfunction]
 fn detect_ogsov(py: Python<'_>, image: &Bound<'_, PyAny>) -> PyResult<OgsovPrediction> {
+    #[cfg(feature = "vulkan")]
+    if let Ok(frame) = image.cast::<GpuFrame>() {
+        let frame = frame.get();
+        return py
+            .detach(|| frame.classify(genga_vulkan::Device::detect_ogsov))
+            .map(OgsovPrediction::from);
+    }
     let px = Pixels::read(image, &[3, 4])?;
     let p = py
         .detach(|| mangacolor::detect_ogsov(&px.data, px.width, px.height, px.channels))
         .map_err(to_py_err)?;
-    Ok(OgsovPrediction {
-        score: p.score,
-        is_color: p.is_color,
-        confidence: p.confidence,
-        fast_gray: p.fast_gray,
-        probabilities: p.probabilities,
-    })
+    Ok(p.into())
+}
+
+impl From<mangacolor::ogsov::OgsovPrediction> for OgsovPrediction {
+    fn from(p: mangacolor::ogsov::OgsovPrediction) -> Self {
+        Self {
+            score: p.score,
+            is_color: p.is_color,
+            confidence: p.confidence,
+            fast_gray: p.fast_gray,
+            probabilities: p.probabilities,
+        }
+    }
 }
 
 /// Run OGSOX on a uint8 RGB or RGBA buffer shaped (H, W, 3|4). Alpha is ignored.
 #[pyfunction]
 fn detect_ogsox(py: Python<'_>, image: &Bound<'_, PyAny>) -> PyResult<OgsoxPrediction> {
+    #[cfg(feature = "vulkan")]
+    if let Ok(frame) = image.cast::<GpuFrame>() {
+        let frame = frame.get();
+        return py
+            .detach(|| frame.classify(genga_vulkan::Device::detect_ogsox))
+            .map(OgsoxPrediction::from);
+    }
     let px = Pixels::read(image, &[3, 4])?;
     let p = py
         .detach(|| mangacolor::detect_ogsox(&px.data, px.width, px.height, px.channels))
         .map_err(to_py_err)?;
-    Ok(OgsoxPrediction {
-        score: p.score,
-        is_color: p.is_color,
-        confidence: p.confidence,
-        fast_gray: p.fast_gray,
-    })
+    Ok(p.into())
+}
+
+impl From<mangacolor::ogsox::OgsoxPrediction> for OgsoxPrediction {
+    fn from(p: mangacolor::ogsox::OgsoxPrediction) -> Self {
+        Self {
+            score: p.score,
+            is_color: p.is_color,
+            confidence: p.confidence,
+            fast_gray: p.fast_gray,
+        }
+    }
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

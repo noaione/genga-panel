@@ -83,3 +83,9 @@ methods also support float32, which reports a frame bit depth of 32. Pass
 stay on the device. Peak and gray shade analysis read back the histogram and
 return the same typed results as the CPU API. Lloyd–Max also uses the
 histogram to fit its levels before mapping the frame on the device.
+
+Color detection also accepts device frames. Upload an 8-bit RGB or RGBA
+buffer and pass the result to `color.detect_ogsov(frame)` or
+`color.detect_ogsox(frame)`. Both return a prediction directly. Vulkan
+collects the color statistics and the existing CPU classifiers score them.
+RGBA upload preserves alpha, which the classifiers ignore.

@@ -1,0 +1,61 @@
+// Adapted from vs-mangacolor 9929cfc, src/gpu.rs. MIT.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RGB { uint words[]; } rgb;
+layout(std430, set = 0, binding = 1) readonly buffer Lookup { uint words[]; } lut;
+layout(std430, set = 0, binding = 2) readonly buffer Chroma { uint words[]; } chroma;
+layout(std430, set = 0, binding = 3) buffer Samples { uint has_color; uint words[]; } samples;
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint height;
+    uint pitch;
+    uint channels;
+    uint min_spread;
+} p;
+
+shared uint group_has_color;
+
+uint byte_at(uint offset) {
+    return (rgb.words[offset >> 2u] >> (8u * (offset & 3u))) & 255u;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        group_has_color = 0u;
+    }
+    barrier();
+    uint pixels = p.width * p.height;
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint has_color = 0u;
+    for (uint i = gl_GlobalInvocationID.x; i < pixels; i += stride) {
+        uint y = i / p.width;
+        uint offset = y * p.pitch + (i - y * p.width) * p.channels;
+        uint r = byte_at(offset);
+        uint g = byte_at(offset + 1u);
+        uint b = byte_at(offset + 2u);
+        int dx = int(r) - int(g);
+        int yb = int(r) + int(g) - 2 * int(b);
+        uint d2 = uint(4 * dx * dx + yb * yb);
+        uint value = 0u;
+        if (d2 != 0u) {
+            has_color = 1u;
+            value = chroma.words[d2];
+            if (max(r, max(g, b)) - min(r, min(g, b)) >= p.min_spread) {
+                uint index = (b << 16u) | (g << 8u) | r;
+                value |= ((lut.words[index >> 5u] >> (index & 31u)) & 1u) << 31u;
+            }
+        }
+        // The chroma is nonnegative, so the sign bit can carry the lookup hit.
+        samples.words[i] = value;
+    }
+    if (has_color != 0u) {
+        atomicOr(group_has_color, 1u);
+    }
+    barrier();
+    if (lane == 0u && group_has_color != 0u) {
+        atomicOr(samples.has_color, 1u);
+    }
+}

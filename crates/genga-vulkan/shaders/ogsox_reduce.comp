@@ -1,0 +1,70 @@
+// Adapted from vs-mangacolor 9929cfc, src/gpu.rs. MIT.
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 32) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Samples { uint has_color; uint words[]; } samples;
+layout(std430, set = 0, binding = 1) readonly buffer Tiles { uvec2 origins[]; } tiles;
+layout(std430, set = 0, binding = 2) writeonly buffer Counts { uint words[]; } counts;
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint height;
+    uint tiles;
+} p;
+
+uvec4 load_four(uint at) {
+    return uvec4(samples.words[at], samples.words[at + 8u],
+        samples.words[at + 16u], samples.words[at + 24u]);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex % 8u;
+    uint first_tile = gl_GlobalInvocationID.x / 8u;
+    uint tile_stride = gl_NumWorkGroups.x * (gl_WorkGroupSize.x / 8u);
+    for (uint tile = first_tile; tile < p.tiles; tile += tile_stride) {
+        precise float sum = 0.0;
+        precise float squared = 0.0;
+        float maximum = 0.0;
+        uint hits = 0u;
+        if (samples.has_color != 0u) {
+            uvec2 origin = tiles.origins[tile];
+            uint columns = min(512u, p.width - origin.x);
+            uint rows = min(512u, p.height - origin.y);
+            for (uint y = 0u; y < rows; y++) {
+                uint start = (origin.y + y) * p.width + origin.x;
+                uint x = lane;
+                for (; x + 120u < columns; x += 128u) {
+                    uvec4 packed[4];
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                        packed[i] = load_four(start + x + i * 32u);
+                    }
+                    [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                        vec4 v = uintBitsToFloat(packed[i] & uvec4(0x7FFFFFFFu));
+                        precise vec4 q = v * v;
+                        sum = (((sum + v.x) + v.y) + v.z) + v.w;
+                        squared = (((squared + q.x) + q.y) + q.z) + q.w;
+                        maximum = max(maximum, max(max(v.x, v.y), max(v.z, v.w)));
+                        uvec4 hit = packed[i] >> 31u;
+                        hits += hit.x + hit.y + hit.z + hit.w;
+                    }
+                }
+                for (; x < columns; x += 8u) {
+                    uint packed = samples.words[start + x];
+                    float v = uintBitsToFloat(packed & 0x7FFFFFFFu);
+                    sum = sum + v;
+                    precise float q = v * v;
+                    squared = squared + q;
+                    maximum = max(maximum, v);
+                    hits += packed >> 31u;
+                }
+            }
+        }
+        // Keep each sum in its reference lane until the host combines them.
+        uint base = (tile * 8u + lane) * 4u;
+        counts.words[base] = floatBitsToUint(sum);
+        counts.words[base + 1u] = floatBitsToUint(squared);
+        counts.words[base + 2u] = floatBitsToUint(maximum);
+        counts.words[base + 3u] = hits;
+    }
+}

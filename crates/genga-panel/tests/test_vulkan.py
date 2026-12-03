@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from genga_panel import deblur, gpu, gray_shades, levels, peaks, posterize
+from genga_panel import color, deblur, gpu, gray_shades, levels, peaks, posterize
 
 
 @pytest.fixture(scope="module")
@@ -166,3 +166,64 @@ def test_deblur_formats(device: gpu.Device, method: int, depth: int, color: str)
         assert actual.shape == source.shape
         assert actual.format == {8: "B", 10: "H", 16: "H", 32: "f"}[depth]
         np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), atol=tolerance, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ["gray", "near_gray", "gradient", "spot_color", "noise"])
+@pytest.mark.parametrize("channels", [3, 4])
+def test_color_predictions_match_cpu(device: gpu.Device, kind: str, channels: int) -> None:
+    if kind in ("gradient", "spot_color"):
+        # Overlapping tiles and rows whose RGB data needs padding.
+        height, width = 517, 529
+    else:
+        height, width = 29, 37
+    rng = np.random.default_rng(63)
+    y, x = np.indices((height, width))
+    gray = ((17 * x + 31 * y) % 255).astype(np.uint8)
+    if kind == "gray":
+        rgb = np.repeat(gray[..., None], 3, axis=-1)
+    elif kind == "near_gray":
+        rgb = np.stack((gray, gray + 1, gray), axis=-1)
+    elif kind == "gradient":
+        rgb = np.stack((x % 256, y % 256, (x + y) % 256), axis=-1).astype(np.uint8)
+    elif kind == "spot_color":
+        rgb = np.repeat(gray[..., None], 3, axis=-1)
+        rgb[height // 3 : height // 2, width // 3 : width // 2] = (220, 45, 70)
+    else:
+        rgb = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+    if channels == 4:
+        alpha = rng.integers(0, 256, (height, width, 1), dtype=np.uint8)
+        rgb = np.concatenate((rgb, alpha), axis=-1)
+    image = rgb[:, ::-1]
+    resident = device.upload(image)
+    for available, detect in (
+        (color.ogsov_available, color.detect_ogsov),
+        (color.ogsox_available, color.detect_ogsox),
+    ):
+        if not available():
+            with pytest.raises(RuntimeError, match="model asset"):
+                detect(resident)
+            continue
+        expected = detect(image)
+        actual = detect(resident)
+        assert actual.fast_gray == expected.fast_gray == (kind == "gray")
+        assert actual.is_color == expected.is_color
+        assert actual.score == expected.score
+        assert actual.confidence == expected.confidence
+        if isinstance(expected, color.OgsovPrediction):
+            assert isinstance(actual, color.OgsovPrediction)
+            assert actual.probabilities == expected.probabilities
+
+
+def test_color_vulkan_formats(device: gpu.Device) -> None:
+    gray = device.upload(np.zeros((1, 1), dtype=np.uint8))
+    with pytest.raises(ValueError, match="RGB or RGBA"):
+        color.detect_ogsov(gray)
+    wide = device.upload(np.zeros((1, 1, 3), dtype=np.uint16), bit_depth=10)
+    with pytest.raises(ValueError, match="uint8"):
+        color.detect_ogsox(wide)
+    small_rgb = device.upload(np.zeros((1, 1, 3), dtype=np.uint8))
+    if color.ogsov_available():
+        assert color.detect_ogsov(small_rgb).fast_gray
+        tiny_color = device.upload(np.array([[[0, 1, 2]]], dtype=np.uint8))
+        with pytest.raises(ValueError, match="needs more than 17 pixels"):
+            color.detect_ogsov(tiny_color)

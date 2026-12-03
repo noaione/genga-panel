@@ -1,0 +1,105 @@
+// Adapted from vs-mangacolor 9929cfc, src/gpu.rs. MIT.
+#version 460
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RGB { uint words[]; } rgb;
+layout(std430, set = 0, binding = 1) readonly buffer Lookup { uint words[]; } lut;
+layout(std430, set = 0, binding = 2) buffer Histogram { uint words[]; } hist;
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint height;
+    uint pitch;
+    uint channels;
+    uint min_spread;
+    uint hits_bin;
+} p;
+
+const uint SLOT_EMPTY = 0xFFFFFFFFu;
+shared uint gray_total;
+shared uint hit_total;
+shared uint slot_tag[64];
+shared uint slot_count[64];
+
+void count_rgb(uint r, uint g, uint b, inout uint grays, inout uint hits) {
+    int dx = int(r) - int(g);
+    int yb = int(r) + int(g) - 2 * int(b);
+    uint d2 = uint(4 * dx * dx + yb * yb);
+    if (d2 == 0u) {
+        grays++;
+        return;
+    }
+
+    // Cache frequent bins in workgroup memory to limit global atomics.
+    uint slot = (d2 * 2654435761u) >> 26u;
+    uint tag = atomicCompSwap(slot_tag[slot], SLOT_EMPTY, d2);
+    if (tag == SLOT_EMPTY || tag == d2) {
+        atomicAdd(slot_count[slot], 1u);
+    } else {
+        atomicAdd(hist.words[d2], 1u);
+    }
+    if (max(r, max(g, b)) - min(r, min(g, b)) >= p.min_spread) {
+        uint i = (b << 16u) | (g << 8u) | r;
+        hits += (lut.words[i >> 5u] >> (i & 31u)) & 1u;
+    }
+}
+
+uint byte_at(uint offset) {
+    return (rgb.words[offset >> 2u] >> (8u * (offset & 3u))) & 255u;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        gray_total = 0u;
+        hit_total = 0u;
+    }
+    slot_tag[lane] = SLOT_EMPTY;
+    slot_count[lane] = 0u;
+    barrier();
+    uint grays = 0u;
+    uint hits = 0u;
+    uint columns = (p.width + 3u) / 4u;
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint unit = gl_GlobalInvocationID.x; unit < columns * p.height; unit += stride) {
+        uint y = unit / columns;
+        uint x = 4u * (unit - y * columns);
+        uint offset = y * p.pitch + x * p.channels;
+        if (p.channels == 3u && x + 4u <= p.width) {
+            // Each group of four packed RGB pixels occupies three words.
+            uint word = offset >> 2u;
+            uint a = rgb.words[word];
+            uint b = rgb.words[word + 1u];
+            uint c = rgb.words[word + 2u];
+            count_rgb(a & 255u, (a >> 8u) & 255u, (a >> 16u) & 255u, grays, hits);
+            count_rgb(a >> 24u, b & 255u, (b >> 8u) & 255u, grays, hits);
+            count_rgb((b >> 16u) & 255u, b >> 24u, c & 255u, grays, hits);
+            count_rgb((c >> 8u) & 255u, (c >> 16u) & 255u, c >> 24u, grays, hits);
+        } else {
+            for (uint i = x; i < min(x + 4u, p.width); i++, offset += p.channels) {
+                if (p.channels == 4u) {
+                    uint rgba = rgb.words[offset >> 2u];
+                    count_rgb(rgba & 255u, (rgba >> 8u) & 255u, (rgba >> 16u) & 255u, grays, hits);
+                } else {
+                    count_rgb(byte_at(offset), byte_at(offset + 1u), byte_at(offset + 2u), grays, hits);
+                }
+            }
+        }
+    }
+    atomicAdd(gray_total, grays);
+    atomicAdd(hit_total, hits);
+    barrier();
+
+    uint tag = slot_tag[lane];
+    if (tag != SLOT_EMPTY) {
+        atomicAdd(hist.words[tag], slot_count[lane]);
+    }
+    if (lane == 0u) {
+        if (gray_total != 0u) {
+            atomicAdd(hist.words[0], gray_total);
+        }
+        if (hit_total != 0u) {
+            atomicAdd(hist.words[p.hits_bin], hit_total);
+        }
+    }
+}

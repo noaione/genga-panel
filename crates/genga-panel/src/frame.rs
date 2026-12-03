@@ -129,6 +129,15 @@ impl Frame {
         bit_depth: Option<u8>,
         allow_float: bool,
     ) -> PyResult<Self> {
+        Self::read_with_channels(image, bit_depth, allow_float, &[1, 3])
+    }
+
+    pub(crate) fn read_with_channels(
+        image: &Bound<'_, PyAny>,
+        bit_depth: Option<u8>,
+        allow_float: bool,
+        packed_channels: &[usize],
+    ) -> PyResult<Self> {
         let (planes, format) = if let Ok(tuple) = image.cast::<PyTuple>() {
             let (y, u, v): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
                 tuple.extract()?;
@@ -150,7 +159,7 @@ impl Frame {
             }
             (Planes::Yuv([y, u, v]), format)
         } else {
-            let (plane, format) = Plane::read(image, &[1, 3], bit_depth, allow_float)?;
+            let (plane, format) = Plane::read(image, packed_channels, bit_depth, allow_float)?;
             (Planes::Packed(plane), format)
         };
         Ok(Self { planes, format })
