@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Nothing yet!
+
+## [0.0.1] - 2026-12-07
+
 ### Added
 
 - Detect spreads and score seams from decoded pages with `genga_panel.spreads`.
