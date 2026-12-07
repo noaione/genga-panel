@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `deblur.Method` names the deblur methods. The integers 0 and 1 still work.
+
 ### Changed
 
 - **Breaking:** the project is now `goresan`. Install `goresan` and import

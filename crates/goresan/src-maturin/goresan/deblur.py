@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
-from typing import overload
+from enum import IntEnum
+from typing import Literal, overload
 
 from ._frame import FilteredFrame, Frame
 from ._goresan import apply_deblur
 from .gpu import GpuFrame
 
-__all__ = ["apply"]
+__all__ = ["Method", "apply"]
+
+
+class Method(IntEnum):
+    """How deblurring restores sharpness."""
+
+    DECONVOLUTION = 0
+    EDGE_SHARPEN = 1
+
+
+type _Method = Method | Literal[0, 1]
 
 
 @overload
 def apply(
     image: Frame,
     *,
-    method: int = 0,
+    method: _Method = Method.DECONVOLUTION,
     radius: float = 0.8,
     strength: float | None = None,
     iterations: int = 6,
@@ -27,7 +38,7 @@ def apply(
 def apply(
     image: GpuFrame,
     *,
-    method: int = 0,
+    method: _Method = Method.DECONVOLUTION,
     radius: float = 0.8,
     strength: float | None = None,
     iterations: int = 6,
@@ -38,7 +49,7 @@ def apply(
 def apply(
     image: Frame | GpuFrame,
     *,
-    method: int = 0,
+    method: _Method = Method.DECONVOLUTION,
     radius: float = 0.8,
     strength: float | None = None,
     iterations: int = 6,
@@ -48,7 +59,7 @@ def apply(
 ) -> FilteredFrame | GpuFrame:
     """Sharpen luma while preserving RGB channel differences or YUV chroma.
 
-    Method 0 uses deconvolution with default strength 0.65. Method 1 uses
+    `Method.DECONVOLUTION` has default strength 0.65. `Method.EDGE_SHARPEN` uses
     an edge-masked unsharp mask with default strength 0.85 and ignores iterations.
     """
-    return apply_deblur(image, bit_depth, method, radius, strength, iterations, (threshold, overshoot))
+    return apply_deblur(image, bit_depth, Method(method).value, radius, strength, iterations, (threshold, overshoot))

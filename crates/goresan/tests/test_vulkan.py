@@ -148,10 +148,10 @@ def test_histogram_filters(device: gpu.Device, depth: int, color: str) -> None:
         np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("method", [0, 1])
+@pytest.mark.parametrize("method", list(deblur.Method))
 @pytest.mark.parametrize("depth", [8, 10, 16, 32])
 @pytest.mark.parametrize("color", ["gray", "rgb", "yuv"])
-def test_deblur_formats(device: gpu.Device, method: int, depth: int, color: str) -> None:
+def test_deblur_formats(device: gpu.Device, method: deblur.Method, depth: int, color: str) -> None:
     rng = np.random.default_rng(14)
     dims = (9, 17, 3) if color == "rgb" else (9, 17)
     if depth == 32:

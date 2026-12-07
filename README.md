@@ -36,7 +36,7 @@ stats = peaks.analyze(page)
 leveled = levels.apply(page, stats=stats, auto_gamma=True)
 shades = gray_shades.analyze(leveled)
 reduced = posterize.apply(leveled, shades=shades, method=posterize.Method.LLOYD_MAX)
-sharp = deblur.apply(leveled, method=1)
+sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 ```
 
 Pass a Gray buffer shaped `(height, width)` or `(height, width, 1)`, an RGB
@@ -70,7 +70,7 @@ device = gpu.Device()
 resident = device.upload(page)
 stats = peaks.analyze(resident)
 leveled = levels.apply(resident, stats=stats, auto_gamma=True)
-sharp = deblur.apply(leveled, method=1)
+sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 shades = gray_shades.analyze(sharp)
 reduced = posterize.apply(sharp, shades=shades, method=posterize.Method.LLOYD_MAX)
 output = device.download(reduced)
