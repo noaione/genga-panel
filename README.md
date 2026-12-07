@@ -6,26 +6,104 @@
 [![License](https://img.shields.io/github/license/noaione/goresan-python)](https://github.com/noaione/goresan-python/blob/master/LICENSE)
 [![CI](https://github.com/noaione/goresan-python/actions/workflows/ci.yml/badge.svg)](https://github.com/noaione/goresan-python/actions/workflows/ci.yml)
 
-Tools for processing manga pages. The Python distribution and import are both `goresan`.
+Rust-powered tools for analyzing and processing decoded manga pages in Python.
+The Python distribution and import are both `goresan`.
 
-```python
-from goresan import color, spreads
+`goresan` works directly on decoded pixel buffers (such as NumPy arrays or
+`gambaran.Image` objects) without handling file I/O itself, and optionally
+supports Vulkan compute acceleration.
 
-matches = spreads.detect_spreads({1: first_page, 2: second_page}, rtl=True)
-model = color.load_model("ogsov-v1.mclrpack")
-prediction = model.detect(first_page)
+> **serik.at image toolkit**
+>
+> This project is part of the `serik.at image toolkit` alongside:
+> - [gambaran](https://github.com/noaione/gambaran-python)
+> - [lukisan](https://github.com/noaione/lukisan-python)
+
+## Installation
+
+`goresan` requires Python 3.12 or newer (including free-threaded CPython 3.14t
+and 3.15+) and is published to the `serik.at` package index:
+
+```sh
+pip install --index-url https://pypi.serik.at/simple/ goresan
 ```
 
-Pass decoded `uint8` buffers, such as NumPy arrays. Spread detection accepts
-grayscale, RGB, or RGBA pages. Color detection accepts RGB and RGBA and ignores
-alpha. Load an OGSOV or OGSOX `.mclrpack` file explicitly with
-`color.load_model()`. See the [model packing pattern](crates/mangacolor/MODELS.md)
-for source files, repacking, and the binary layout.
+To install the optional `numpy` and `pillow` dependencies:
 
-Use `spreads.edge_features` and `spreads.detect_from_features` to process large
-books without retaining every page's pixels. To read pickled features or a
-page-keyed cache from the original `mangaspreads`, pass the open binary file to
-`spreads.load_features`.
+```sh
+pip install --index-url https://pypi.serik.at/simple/ "goresan[pillow]"
+```
+
+### Building from source
+
+Build a wheel locally with `maturin`:
+
+```sh
+maturin build --release --locked --manifest-path crates/goresan/Cargo.toml
+```
+
+To include opt-in Vulkan compute support, enable the `vulkan` Cargo feature:
+
+```sh
+maturin build --release --locked --features vulkan \
+  --manifest-path crates/goresan/Cargo.toml
+```
+
+## Modules
+
+| Module | Purpose |
+| --- | --- |
+| `goresan.spreads` | Detect two-page spreads and score seams |
+| `goresan.color` | Classify color vs. grayscale pages using `.mclrpack` models |
+| `goresan.peaks` | Measure black/white peaks and resolve book-wide fallbacks |
+| `goresan.gray_shades` | Measure significant gray shades and their page share |
+| `goresan.levels` | Adjust black point, white point, and gamma |
+| `goresan.posterize` | Reduce tonal levels (`EVENLY_SPACED` or `LLOYD_MAX`) |
+| `goresan.deblur` | Restore sharpness via deconvolution or edge-masked sharpening |
+| `goresan.gpu` | Manage Vulkan devices and device-resident frames |
+
+## Spread detection
+
+Pass decoded `uint8` buffers shaped `(H, W)` or `(H, W, 1 | 3 | 4)` keyed by
+page number to `spreads.detect_spreads`:
+
+```python
+from goresan import spreads
+
+matches = spreads.detect_spreads({1: first_page, 2: second_page}, rtl=True)
+for match in matches:
+    print(match.first, match.second, match.score.reason if match.score else "forced")
+```
+
+- **Large books**: Use `spreads.edge_features` or `spreads.compute_features`
+  with `spreads.detect_from_features` to keep only compact edge bands in memory
+  instead of full page pixel buffers.
+- **Single-pair scoring**: Use `spreads.score_seam(left, right)` to score one
+  pair directly, and pass `spreads.DetectionParams(...)` to customize thresholds.
+- **Existing caches**: Pass an open binary file to `spreads.load_features(file)`
+  to load pickled `EdgeFeatures` or page-keyed caches written by `goresan`,
+  `genga-panel`, or `mangaspreads`.
+
+## Color detection
+
+Load an OGSOV or OGSOX `.mclrpack` file explicitly with `color.load_model()`
+and pass decoded `uint8` RGB `(H, W, 3)` or RGBA `(H, W, 4)` buffers (alpha is
+ignored):
+
+```python
+from goresan import color
+
+model = color.load_model("ogsov-v1.mclrpack")
+prediction = model.detect(first_page)
+print(prediction.is_color, prediction.score, prediction.confidence)
+```
+
+- `OgsovPrediction` also exposes per-classifier `probabilities` alongside
+  `score`, `is_color`, `confidence`, and `fast_gray`.
+- `OgsoxPrediction` exposes `score`, `is_color`, `confidence`, and `fast_gray`.
+- Model packs are kept separate from wheels. See the
+  [model packing pattern](https://github.com/noaione/goresan-python/blob/master/crates/mangacolor/MODELS.md)
+  for source files, repacking, and the binary layout.
 
 ## Image analysis and filters
 
@@ -39,47 +117,61 @@ reduced = posterize.apply(leveled, shades=shades, method=posterize.Method.LLOYD_
 sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 ```
 
-Pass a Gray buffer shaped `(height, width)` or `(height, width, 1)`, an RGB
-buffer shaped `(height, width, 3)`, or a tuple of three YUV plane buffers.
-`uint8` implies 8-bit samples. Pass `bit_depth=9` through `bit_depth=16` for
-`uint16` buffers. Levels also supports float32 Gray and RGB, and deblur
-supports float32 in all three layouts. Filters return read-only memoryviews
-with the input shape and sample type, or a tuple of views for YUV.
+### Supported buffer formats
 
-Use `peaks.resolve_book(stats)` on per-page `peaks.analyze` results for
-book-wide fallback. Each corrected copy reports
-`book_peak_used` and `level_eligible`. Apply levels only to eligible pages
-when using book fallback. Pass `bits=4` to `posterize.apply` for fixed depth,
-or pass gray shades to infer the depth. `posterize.Method.EVENLY_SPACED`
-uses fixed spacing and `posterize.Method.LLOYD_MAX` fits levels to the input
-histogram.
+- **Layouts**: Gray `(height, width)` or `(height, width, 1)`, RGB
+  `(height, width, 3)`, or planar YUV as a 3-tuple `(y, u, v)` of
+  single-channel buffers.
+- **Sample types**:
+  - `uint8` implies 8-bit samples.
+  - `uint16` requires `bit_depth=9` through `bit_depth=16`.
+  - `float32` (omit `bit_depth`) is supported by `levels` (Gray and RGB) and
+    `deblur` (Gray, RGB, and YUV).
+- **Return values**: Filters return read-only `memoryview` objects matching the
+  input shape and sample type (or a tuple of three `memoryview`s for YUV).
 
-## gambaran images
+### Workflow notes
 
-Pass a `gambaran.Image` wherever a buffer is accepted. Its bit depth is read
-from the image, and filters return a new `gambaran.Image` with the same mode,
-bit depth, and ICC profile. EXIF and DPI are not carried over.
+- **Book-wide peak fallback**: Run `peaks.resolve_book(stats)` on per-page
+  `peaks.analyze` results. Each corrected `PeakStats` copy reports
+  `book_peak_used` and `level_eligible`; apply `levels.apply` only to eligible
+  pages when using book fallback.
+- **Posterization**: Pass `bits=4` to `posterize.apply` for a fixed depth, or
+  pass `shades` from `gray_shades.analyze` to infer the depth. Use
+  `posterize.Method.EVENLY_SPACED` for uniform spacing or
+  `posterize.Method.LLOYD_MAX` to fit levels to the input histogram.
+- **Deblurring**: Choose `deblur.Method.DECONVOLUTION` (default strength
+  `0.65`) or `deblur.Method.EDGE_SHARPEN` (default strength `0.85`).
+
+## Using with `gambaran`
+
+`gambaran` is not installed as a dependency of `goresan`, but if you use it,
+you can pass a `gambaran.Image` directly wherever a buffer is accepted. Its bit
+depth is read from the image, and filters return a new `gambaran.Image` with the
+same mode, bit depth, and ICC profile (EXIF and DPI are not carried over).
 
 ```python
+import gambaran
+from goresan import levels, peaks
+
 page = gambaran.open("page.png")
 stats = peaks.analyze(page)
-leveled = levels.apply(page, stats=stats, auto_gamma=True)  # a gambaran.Image
+leveled = levels.apply(page, stats=stats, auto_gamma=True)  # returns a gambaran.Image
 ```
 
-Palette, CMYK, Lab, and XYZ images are refused; call `convert()` first. Peaks
-and gray shades read the luma plane of a YUV image, but filters and uploads
-need `convert()` or `image.planes`. `Device.download()` also returns a
-`gambaran.Image` for a frame uploaded from one. gambaran is not installed as
-a dependency of goresan.
+- Palette (`P`), `CMYK`, `Lab`, and `XYZ` images are refused; call `convert()`
+  first.
+- `peaks` and `gray_shades` read the luma plane of a `YUV` `gambaran.Image`,
+  while filters and GPU uploads require `convert()` or passing `image.planes`.
+- `Device.download()` also returns a `gambaran.Image` when given a `GpuFrame`
+  uploaded from one.
 
-## Vulkan filters
+## Vulkan acceleration
 
-Build the wheel with the opt-in Vulkan feature.
-
-```sh
-maturin build --release --locked --features vulkan \
-  --manifest-path crates/goresan/Cargo.toml
-```
+When built with the `vulkan` feature, `goresan.gpu` lets you keep frames
+resident on a Vulkan 1.1 compute device across multiple filter and analysis
+steps. Use `gpu.is_built()` to check whether the installed wheel includes
+Vulkan support.
 
 ```python
 from goresan import deblur, gpu, gray_shades, levels, peaks, posterize
@@ -94,17 +186,19 @@ reduced = posterize.apply(sharp, shades=shades, method=posterize.Method.LLOYD_MA
 output = device.download(reduced)
 ```
 
-Use `gpu.is_built()` to check whether the wheel includes Vulkan. Opening a
-device requires a Vulkan 1.1 compute driver and the system Vulkan loader.
-Upload accepts Gray, RGB, and planar YUV. Integer levels, both posterize
-methods, peaks, and gray shades support 8- to 16-bit samples. Both deblur
-methods also support float32, which reports a frame bit depth of 32. Pass
-`bit_depth` when uploading `uint16` and omit it for float32. Filtered frames
-stay on the device. Peak and gray shade analysis read back the histogram and
-return the same typed results as the CPU API. Lloyd–Max also uses the
-histogram to fit its levels before mapping the frame on the device.
+- **Upload & formats**: `device.upload()` accepts Gray, RGB, and planar YUV
+  buffers (pass `bit_depth` for `uint16` and omit it for `float32`, which
+  reports a frame bit depth of `32`).
+- **Device filters & analysis**: `peaks`, `gray_shades`, integer `levels`, and
+  both `posterize` methods support 8- to 16-bit device frames; both `deblur`
+  methods also support `float32`.
+- **Residency & readback**: Filtered frames remain on the device. `peaks`,
+  `gray_shades`, and Lloyd–Max fitting read back only histogram counters
+  (`peaks.resolve_book` runs on the host).
+- **Color detection**: Upload an 8-bit RGB or RGBA buffer (RGBA preserves alpha,
+  which the classifiers ignore) and pass the `GpuFrame` to `model.detect()`.
+  Vulkan collects tile statistics and the CPU classifiers score them.
 
-Color detection also accepts device frames. Upload an 8-bit RGB or RGBA
-buffer and pass the result to the loaded model's `detect()` method. Vulkan
-collects the color statistics and the existing CPU classifiers score them.
-RGBA upload preserves alpha, which the classifiers ignore.
+## License
+
+Licensed under the [Mozilla Public License 2.0](https://github.com/noaione/goresan-python/blob/master/LICENSE).
