@@ -1,0 +1,27 @@
+[package]
+name = "goresan"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A collection of library for processing manga pages"
+
+[features]
+vulkan = ["dep:goresan-vulkan"]
+
+[dependencies]
+pyo3.workspace = true
+thiserror.workspace = true
+
+nimages.workspace = true
+mangaspreads = { path = "../mangaspreads" }
+mangacolor = { path = "../mangacolor" }
+goresan-vulkan = { path = "../goresan-vulkan", optional = true }
+
+[lib]
+name = "_goresan"
+crate-type = ["cdylib"]

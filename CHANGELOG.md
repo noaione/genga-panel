@@ -6,7 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet!
+### Changed
+
+- **Breaking:** the project is now `goresan`. Install `goresan` and import
+  `goresan` in place of `genga-panel` and `genga_panel`. `spreads.load_features`
+  still reads feature caches written by `genga-panel`.
 
 ## [0.0.1] - 2026-12-07
 

@@ -1,10 +1,10 @@
-# genga-panel
+# goresan
 
 ## Project and references
 
-- The Python distribution and binding crate are `genga-panel`. Import
-  `genga_panel`. The wheel contains one PyO3 extension,
-  `genga_panel._genga_panel`, built from `crates/genga-panel`.
+- The Python distribution and binding crate are `goresan`. Import
+  `goresan`. The wheel contains one PyO3 extension,
+  `goresan._goresan`, built from `crates/goresan`.
 - Keep `mangaspreads`, `mangacolor`, and the pinned `nimages` independently
   usable from Rust. Put Python buffer handling, exception mapping, and stubs
   in the binding crate.
@@ -22,7 +22,7 @@
 
 - Use `CHANGELOG.md` for changes that affect end users, such as shipped
   features, behavioral fixes, and compatibility changes to a public release.
-  The initial release uses the name `genga-panel`. Its pre-release rename,
+  The 0.0.1 release used the name `genga-panel`. Pre-release renames,
   internal refactors, and benchmark-only changes belong in commit history.
 - Commit completed, verified work automatically. Stage only files belonging
   to the task and preserve user edits.
@@ -32,9 +32,9 @@
 
 ## Integration plan
 
-Expose functions through `genga_panel.spreads`, `genga_panel.color`,
-`genga_panel.peaks`, `genga_panel.gray_shades`, `genga_panel.levels`,
-`genga_panel.posterize`, and `genga_panel.deblur`. Copy validated Python
+Expose functions through `goresan.spreads`, `goresan.color`,
+`goresan.peaks`, `goresan.gray_shades`, `goresan.levels`,
+`goresan.posterize`, and `goresan.deblur`. Copy validated Python
 buffers into owned storage before detaching for computation. Ship stubs and
 verify the installed wheel on regular and free-threaded CPython. Build the
 `abi3-py312` and `abi3t-py315` wheels separately and use a version-specific
@@ -51,14 +51,14 @@ build for CPython 3.14t.
   and skipping unavailable features represented by `None`. Preserve
   the little-endian float32 edge-band format and support loading existing
   pickled `EdgeFeatures` through the old module path using
-  `genga_panel.spreads.load_features`.
+  `goresan.spreads.load_features`.
 - Keep the `std::arch` seam reducer with ARM64 NEON, runtime x86-64 AVX2,
   and a scalar fallback. Preserve the order of float32 lane and tail
   reductions because rounding can change which trim or shift wins. Preserve
   Pillow resize pass order and rounding and the spread detector's mirrored
   Gaussian blur. Keep `pulp` out of the dependency tree.
 - Verify exact edge bands, reference scores at their existing tolerances,
-  and exact decisions. Run the original binding tests against the genga-panel
+  and exact decisions. Run the original binding tests against the goresan
   wheel. The replacement was benchmarked on an Apple M4 and cross-checked
   on x86-64. Run Criterion on native x86-64 before release.
 
@@ -95,8 +95,8 @@ build for CPython 3.14t.
   depth for `uint16` buffers. Support float32 Gray and RGB for levels and
   float32 Gray, RGB, and YUV for deblur.
 - Extract a portable Vulkan backend for the five filters after CPU parity.
-  `crates/genga-vulkan` owns the runtime. Keep it opt-in through the
-  `vulkan` Cargo feature and expose transfers through `genga_panel.gpu`.
+  `crates/goresan-vulkan` owns the runtime. Keep it opt-in through the
+  `vulkan` Cargo feature and expose transfers through `goresan.gpu`.
   Keep filtered frames resident and read back only histogram counters for
   peaks, gray shades, and Lloyd–Max fitting. Resolve book stats on the host.
   Preserve the upstream GPU format limits and expose execution settings and

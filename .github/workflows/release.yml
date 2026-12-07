@@ -86,7 +86,7 @@ jobs:
       - name: build the wheel
         uses: PyO3/maturin-action@v1
         with:
-          working-directory: crates/genga-panel
+          working-directory: crates/goresan
           target: ${{ matrix.target.triple }}
           manylinux: ${{ matrix.target.manylinux }}
           args: --release --locked --out ../../dist -i python${{ matrix.python }}
@@ -130,7 +130,7 @@ jobs:
         shell: bash
         run: |
           uv python install 3.12 3.14t 3.15
-          cd crates/genga-panel
+          cd crates/goresan
           uvx maturin build --release --locked \
             --target ${{ matrix.target.triple }} \
             --out ../../dist \
@@ -177,10 +177,10 @@ jobs:
         run: |
           uv python install ${{ matrix.python }}
           uv venv .venv --python ${{ matrix.python }}
-          uv pip install --python .venv --no-index --find-links dist genga-panel
+          uv pip install --python .venv --no-index --find-links dist goresan
           uv pip install --python .venv pytest numpy pillow
-          uv run --no-project --python .venv python -c "import genga_panel; print(genga_panel.__version__)"
-          cd crates/genga-panel
+          uv run --no-project --python .venv python -c "import goresan; print(goresan.__version__)"
+          cd crates/goresan
           # the venv lives at the repository root; a bare .venv is read as an
           # executable name once it is not in the current directory.
           uv run --no-project --python ../../.venv python -m pytest -q
@@ -196,7 +196,7 @@ jobs:
     runs-on: ubuntu-26.04
     environment:
       name: pypi
-      url: https://pypi.serik.at/simple/genga-panel/
+      url: https://pypi.serik.at/simple/goresan/
 
     steps:
       - name: download every wheel

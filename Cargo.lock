@@ -217,10 +217,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
-name = "genga-panel"
+name = "goresan"
 version = "0.0.1"
 dependencies = [
- "genga-vulkan",
+ "goresan-vulkan",
  "mangacolor",
  "mangaspreads",
  "nimages",
@@ -229,7 +229,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "genga-vulkan"
+name = "goresan-vulkan"
 version = "0.0.1"
 dependencies = [
  "ash",

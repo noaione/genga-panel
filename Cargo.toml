@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/genga-panel",
-    "crates/genga-vulkan",
+    "crates/goresan",
+    "crates/goresan-vulkan",
     "crates/mangaspreads",
     "crates/mangacolor",
 ]
@@ -12,7 +12,7 @@ version = "0.0.1"
 edition = "2024"
 authors = ["serik.at collective <intra@serik.at>", "noaione <noaione@n4o.xyz>", "anon <anon@example.com>"]
 license = "MPL-2.0"
-repository = "https://github.com/noaione/genga-python"
+repository = "https://github.com/noaione/goresan-python"
 rust-version = "1.95.0"
 keywords = ["image", "color-detection", "spreads-detection", "image-manipulation", "image-analyzer"]
 categories = ["multimedia::images"]

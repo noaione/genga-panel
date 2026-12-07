@@ -21,8 +21,8 @@ DEFAULT_INDEX_URL = "https://pypi.serik.at/simple/"
 
 INNER_DESC = """Automatically generated from the project changelog.
 
-- Full changelog: [CHANGELOG.md](https://github.com/noaione/genga-python/blob/master/CHANGELOG.md)
-- Bug reports: [issue tracker](https://github.com/noaione/genga-python/issues/new)
+- Full changelog: [CHANGELOG.md](https://github.com/noaione/goresan-python/blob/master/CHANGELOG.md)
+- Bug reports: [issue tracker](https://github.com/noaione/goresan-python/issues/new)
 
 ## Changelog
 """
@@ -33,7 +33,7 @@ OUTER_DESC = """
 ## Installation
 
 ```bash
-pip install --index-url {index_url} genga-panel=={version}
+pip install --index-url {index_url} goresan=={version}
 ```
 
 ## Wheels in this release
@@ -49,7 +49,7 @@ Every platform ships three wheels:
 Platforms: `linux-x86_64` (manylinux), `musllinux-x86_64`,
 `macos-arm64` and `windows-x64`.
 
-The optional Pillow integration installs with `pip install genga-panel[pillow]`.
+The optional Pillow integration installs with `pip install goresan[pillow]`.
 """
 
 

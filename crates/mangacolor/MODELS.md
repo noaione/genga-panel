@@ -6,7 +6,7 @@ through the same entry point. The header identifies the model even if you
 rename the file.
 
 ```python
-from genga_panel import color
+from goresan import color
 
 model = color.load_model("ogsox-v1.mclrpack")
 prediction = model.detect(decoded_rgb)

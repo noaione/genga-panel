@@ -51,14 +51,14 @@ jobs:
       - name: run ruff
         shell: bash
         run: |
-          cd crates/genga-panel
+          cd crates/goresan
           ../../.venv/bin/ruff check --config pyproject.toml src-maturin tests
           ../../.venv/bin/ruff format --check --config pyproject.toml \
             src-maturin tests
 
       - name: run pyrefly
         shell: bash
-        run: cd crates/genga-panel && ../../.venv/bin/pyrefly check
+        run: cd crates/goresan && ../../.venv/bin/pyrefly check
 
   python:
     name: pytest (${{ matrix.os }})
@@ -87,7 +87,7 @@ jobs:
           uv python install 3.12
           uv venv .venv --python 3.12
           uv pip install --python .venv maturin pytest numpy pillow
-          cd crates/genga-panel
+          cd crates/goresan
           # uv puts the venv in VIRTUAL_ENV for the child process, which is what
           # maturin develop needs. do not interpolate the workspace path into
           # this script: on windows its backslashes are eaten by the shell.
@@ -122,6 +122,6 @@ jobs:
           uv python install 3.12
           uv venv .venv --python 3.12
           uv pip install --python .venv maturin pytest numpy pillow
-          cd crates/genga-panel
+          cd crates/goresan
           uv run --no-project --python ../../.venv maturin develop --features vulkan
           uv run --no-project --python ../../.venv python -m pytest -q

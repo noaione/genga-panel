@@ -1,15 +1,15 @@
-# genga-panel
+# goresan
 
 ![rust powered](https://img.shields.io/badge/_-rust_powered-%23F74C00?logo=rust&labelColor=%23000)
-![python minimum](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fnoaione%2Fgenga-python%2Frefs%2Fheads%2Fmaster%2Fcrates%2Fgenga-panel%2Fpyproject.toml)
-![version](https://img.shields.io/endpoint?url=https%3A%2F%2Fpypi.serik.at%2Fapi%2Fbadges%2Fversion%2Fgenga-panel)
-[![License](https://img.shields.io/github/license/noaione/genga-python)](https://github.com/noaione/genga-python/blob/master/LICENSE)
-[![CI](https://github.com/noaione/genga-python/actions/workflows/ci.yml/badge.svg)](https://github.com/noaione/genga-python/actions/workflows/ci.yml)
+![python minimum](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fnoaione%2Fgoresan-python%2Frefs%2Fheads%2Fmaster%2Fcrates%2Fgoresan%2Fpyproject.toml)
+![version](https://img.shields.io/endpoint?url=https%3A%2F%2Fpypi.serik.at%2Fapi%2Fbadges%2Fversion%2Fgoresan)
+[![License](https://img.shields.io/github/license/noaione/goresan-python)](https://github.com/noaione/goresan-python/blob/master/LICENSE)
+[![CI](https://github.com/noaione/goresan-python/actions/workflows/ci.yml/badge.svg)](https://github.com/noaione/goresan-python/actions/workflows/ci.yml)
 
-Tools for processing manga pages. The Python distribution is `genga-panel` and the import is `genga_panel`.
+Tools for processing manga pages. The Python distribution and import are both `goresan`.
 
 ```python
-from genga_panel import color, spreads
+from goresan import color, spreads
 
 matches = spreads.detect_spreads({1: first_page, 2: second_page}, rtl=True)
 model = color.load_model("ogsov-v1.mclrpack")
@@ -30,7 +30,7 @@ page-keyed cache from the original `mangaspreads`, pass the open binary file to
 ## Image analysis and filters
 
 ```python
-from genga_panel import deblur, gray_shades, levels, peaks, posterize
+from goresan import deblur, gray_shades, levels, peaks, posterize
 
 stats = peaks.analyze(page)
 leveled = levels.apply(page, stats=stats, auto_gamma=True)
@@ -60,11 +60,11 @@ Build the wheel with the opt-in Vulkan feature.
 
 ```sh
 maturin build --release --locked --features vulkan \
-  --manifest-path crates/genga-panel/Cargo.toml
+  --manifest-path crates/goresan/Cargo.toml
 ```
 
 ```python
-from genga_panel import deblur, gpu, gray_shades, levels, peaks, posterize
+from goresan import deblur, gpu, gray_shades, levels, peaks, posterize
 
 device = gpu.Device()
 resident = device.upload(page)
