@@ -1,12 +1,15 @@
 use std::mem::size_of_val;
 use std::slice;
+use std::sync::Arc;
 
+use gambaran_dasar::python::ImageLayout;
 use nimages::histogram::Histogram;
 use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyMemoryError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyMemoryView, PyTuple};
 
+use crate::gambaran;
 use crate::pixels::Shape;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +124,8 @@ enum Planes {
 pub(crate) struct Frame {
     planes: Planes,
     pub(crate) format: Format,
+    /// Set when the input was a gambaran image, so the output is one too.
+    pub(crate) layout: Option<Arc<ImageLayout>>,
 }
 
 impl Frame {
@@ -138,6 +143,13 @@ impl Frame {
         allow_float: bool,
         packed_channels: &[usize],
     ) -> PyResult<Self> {
+        let layout = gambaran::layout(image)?;
+        let bit_depth = match &layout {
+            Some(layout) => {
+                gambaran::bit_depth((!layout.float).then_some(layout.bit_depth), bit_depth)?
+            }
+            None => bit_depth,
+        };
         let (planes, format) = if let Ok(tuple) = image.cast::<PyTuple>() {
             let (y, u, v): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
                 tuple.extract()?;
@@ -162,7 +174,11 @@ impl Frame {
             let (plane, format) = Plane::read(image, packed_channels, bit_depth, allow_float)?;
             (Planes::Packed(plane), format)
         };
-        Ok(Self { planes, format })
+        Ok(Self {
+            planes,
+            format,
+            layout: layout.map(Arc::new),
+        })
     }
 
     pub(crate) fn is_yuv(&self) -> bool {
@@ -192,7 +208,13 @@ impl Frame {
 
     pub(crate) fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         match self.planes {
-            Planes::Packed(plane) => plane.into_python(py),
+            Planes::Packed(plane) => {
+                let pixels = plane.into_python(py)?;
+                match self.layout {
+                    Some(layout) => gambaran::image(&layout, &pixels),
+                    None => Ok(pixels),
+                }
+            }
             Planes::Yuv([y, u, v]) => {
                 let planes = [y.into_python(py)?, u.into_python(py)?, v.into_python(py)?];
                 PyTuple::new(py, planes).map(Bound::into_any)
@@ -275,6 +297,18 @@ impl HistogramInput {
             frame.get().check_depth(bit_depth)?;
             frame.get().integer_depth()?;
             return Ok(Self::Gpu(frame.clone().unbind()));
+        }
+        // Analysis only reads luma, so a YUV image needs no conversion.
+        if gambaran::is_image(image)?
+            && image
+                .getattr("mode")?
+                .extract::<String>()?
+                .starts_with("YUV")
+        {
+            let depth = image.getattr("bit_depth")?.extract()?;
+            let depth = gambaran::bit_depth(Some(depth), bit_depth)?;
+            let luma = image.getattr("planes")?.get_item(0)?;
+            return Frame::read(&luma, depth, false).map(Self::Cpu);
         }
         Frame::read(image, bit_depth, false).map(Self::Cpu)
     }

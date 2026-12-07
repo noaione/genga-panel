@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import overload
 
-from ._frame import FilteredFrame, Frame
+from ._frame import FilteredFrame, Frame, GambaranImage
 from ._goresan import apply_levels
 from .gpu import GpuFrame
 from .peaks import PeakStats
@@ -12,6 +12,18 @@ from .peaks import PeakStats
 __all__ = ["apply"]
 
 
+@overload
+def apply[T: GambaranImage](
+    image: T,
+    *,
+    black: float | None = None,
+    white: float | None = None,
+    gamma: float = 1.0,
+    peak_offset: int = 0,
+    auto_gamma: bool = False,
+    stats: PeakStats | None = None,
+    bit_depth: int | None = None,
+) -> T: ...
 @overload
 def apply(
     image: Frame,
@@ -37,7 +49,7 @@ def apply(
     bit_depth: int | None = None,
 ) -> GpuFrame: ...
 def apply(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     *,
     black: float | None = None,
     white: float | None = None,
@@ -46,7 +58,7 @@ def apply(
     auto_gamma: bool = False,
     stats: PeakStats | None = None,
     bit_depth: int | None = None,
-) -> FilteredFrame | GpuFrame:
+) -> FilteredFrame | GpuFrame | GambaranImage:
     """Apply fixed endpoints or consume peaks from `peaks.analyze`.
 
     Integer endpoints and peak offsets use native sample code values. If

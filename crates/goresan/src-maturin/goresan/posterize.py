@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import Literal, overload
 
-from ._frame import FilteredFrame, Frame
+from ._frame import FilteredFrame, Frame, GambaranImage
 from ._goresan import apply_posterize
 from .gpu import GpuFrame
 from .gray_shades import GrayShades
@@ -23,6 +23,15 @@ class Method(IntEnum):
 type _Method = Method | Literal[0, 1]
 
 
+@overload
+def apply[T: GambaranImage](
+    image: T,
+    *,
+    bits: int | None = None,
+    method: _Method = Method.EVENLY_SPACED,
+    shades: GrayShades | None = None,
+    bit_depth: int | None = None,
+) -> T: ...
 @overload
 def apply(
     image: Frame,
@@ -42,12 +51,12 @@ def apply(
     bit_depth: int | None = None,
 ) -> GpuFrame: ...
 def apply(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     *,
     bits: int | None = None,
     method: _Method = Method.EVENLY_SPACED,
     shades: GrayShades | None = None,
     bit_depth: int | None = None,
-) -> FilteredFrame | GpuFrame:
+) -> FilteredFrame | GpuFrame | GambaranImage:
     """Reduce levels in each plane, preserving the input sample format."""
     return apply_posterize(image, bits=bits, method=Method(method).value, shades=shades, bit_depth=bit_depth)

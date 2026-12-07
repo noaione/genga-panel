@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Buffer, Iterable, Mapping, Sequence
 from os import PathLike
+from typing import Any
 
-from ._frame import FilteredFrame, Frame
+from ._frame import FilteredFrame, Frame, GambaranImage
 
 __version__: str
 EDGE_BAND: int
@@ -176,7 +177,7 @@ class GrayShades:
     def __len__(self) -> int: ...
 
 def analyze_peaks(
-    image: Frame | GpuFrame, *, bit_depth: int | None = None, options: PeakOptions | None = None
+    image: Frame | GpuFrame | GambaranImage, *, bit_depth: int | None = None, options: PeakOptions | None = None
 ) -> PeakStats: ...
 def resolve_book_peaks(
     stats: Iterable[PeakStats],
@@ -187,15 +188,15 @@ def resolve_book_peaks(
     peak_offset: int = 0,
 ) -> list[PeakStats]: ...
 def analyze_gray_shades(
-    image: Frame | GpuFrame, *, bit_depth: int | None = None, threshold: float = 0.01
+    image: Frame | GpuFrame | GambaranImage, *, bit_depth: int | None = None, threshold: float = 0.01
 ) -> GrayShades: ...
 
 class Device:
     def __init__(self, device_index: int = 0) -> None: ...
     @property
     def name(self) -> str: ...
-    def upload(self, image: Frame, *, bit_depth: int | None = None) -> GpuFrame: ...
-    def download(self, frame: GpuFrame) -> FilteredFrame: ...
+    def upload(self, image: Frame | GambaranImage, *, bit_depth: int | None = None) -> GpuFrame: ...
+    def download(self, frame: GpuFrame) -> FilteredFrame | Any: ...
 
 class GpuFrame:
     @property
@@ -203,28 +204,28 @@ class GpuFrame:
 
 def vulkan_is_built() -> bool: ...
 def apply_levels(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     bit_depth: int | None,
     endpoints: tuple[float | None, float | None],
     gamma: float,
     peak_offset: int,
     auto_gamma: bool,
     stats: PeakStats | None,
-) -> FilteredFrame | GpuFrame: ...
+) -> FilteredFrame | GpuFrame | GambaranImage: ...
 def apply_posterize(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     *,
     bits: int | None = None,
     method: int = 0,
     shades: GrayShades | None = None,
     bit_depth: int | None = None,
-) -> FilteredFrame | GpuFrame: ...
+) -> FilteredFrame | GpuFrame | GambaranImage: ...
 def apply_deblur(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     bit_depth: int | None,
     method: int,
     radius: float,
     strength: float | None,
     iterations: int,
     mask: tuple[float, float],
-) -> FilteredFrame | GpuFrame: ...
+) -> FilteredFrame | GpuFrame | GambaranImage: ...

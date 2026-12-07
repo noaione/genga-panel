@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import Literal, overload
 
-from ._frame import FilteredFrame, Frame
+from ._frame import FilteredFrame, Frame, GambaranImage
 from ._goresan import apply_deblur
 from .gpu import GpuFrame
 
@@ -22,6 +22,18 @@ class Method(IntEnum):
 type _Method = Method | Literal[0, 1]
 
 
+@overload
+def apply[T: GambaranImage](
+    image: T,
+    *,
+    method: _Method = Method.DECONVOLUTION,
+    radius: float = 0.8,
+    strength: float | None = None,
+    iterations: int = 6,
+    threshold: float = 2.0,
+    overshoot: float = 0.0,
+    bit_depth: int | None = None,
+) -> T: ...
 @overload
 def apply(
     image: Frame,
@@ -47,7 +59,7 @@ def apply(
     bit_depth: int | None = None,
 ) -> GpuFrame: ...
 def apply(
-    image: Frame | GpuFrame,
+    image: Frame | GpuFrame | GambaranImage,
     *,
     method: _Method = Method.DECONVOLUTION,
     radius: float = 0.8,
@@ -56,7 +68,7 @@ def apply(
     threshold: float = 2.0,
     overshoot: float = 0.0,
     bit_depth: int | None = None,
-) -> FilteredFrame | GpuFrame:
+) -> FilteredFrame | GpuFrame | GambaranImage:
     """Sharpen luma while preserving RGB channel differences or YUV chroma.
 
     `Method.DECONVOLUTION` has default strength 0.65. `Method.EDGE_SHARPEN` uses

@@ -12,6 +12,8 @@ pub(crate) struct Pixels {
 
 impl Pixels {
     pub(crate) fn read(image: &Bound<'_, PyAny>, channels: &[usize]) -> PyResult<Self> {
+        // Rejects gambaran modes whose buffer is not gray or RGB.
+        crate::gambaran::layout(image)?;
         let buffer = PyBuffer::<u8>::get(image)
             .map_err(|_| PyTypeError::new_err("expected a uint8 buffer (e.g. a numpy array)"))?;
         let shape = Shape::read(&buffer, channels)?;

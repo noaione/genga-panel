@@ -54,6 +54,24 @@ or pass gray shades to infer the depth. `posterize.Method.EVENLY_SPACED`
 uses fixed spacing and `posterize.Method.LLOYD_MAX` fits levels to the input
 histogram.
 
+## gambaran images
+
+Pass a `gambaran.Image` wherever a buffer is accepted. Its bit depth is read
+from the image, and filters return a new `gambaran.Image` with the same mode,
+bit depth, and ICC profile. EXIF and DPI are not carried over.
+
+```python
+page = gambaran.open("page.png")
+stats = peaks.analyze(page)
+leveled = levels.apply(page, stats=stats, auto_gamma=True)  # a gambaran.Image
+```
+
+Palette, CMYK, Lab, and XYZ images are refused; call `convert()` first. Peaks
+and gray shades read the luma plane of a YUV image, but filters and uploads
+need `convert()` or `image.planes`. `Device.download()` also returns a
+`gambaran.Image` for a frame uploaded from one. gambaran is not installed as
+a dependency of goresan.
+
 ## Vulkan filters
 
 Build the wheel with the opt-in Vulkan feature.

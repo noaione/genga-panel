@@ -5,6 +5,7 @@ use pyo3::prelude::*;
 mod color;
 mod deblur;
 mod frame;
+mod gambaran;
 mod gpu;
 mod gray_shades;
 mod levels;

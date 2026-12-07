@@ -6,6 +6,7 @@ use {
     crate::frame::{Frame, Samples, f32_bytes, shaped_view, u16_bytes},
     crate::lut::LookupTable,
     crate::pixels::Shape,
+    gambaran_dasar::python::ImageLayout,
     pyo3::exceptions::{PyTypeError, PyValueError},
     pyo3::types::{PyBytes, PyTuple},
     std::sync::Arc,
@@ -55,6 +56,7 @@ impl Device {
                 "Vulkan RGBA upload requires uint8 samples",
             ));
         }
+        let layout = frame.layout.clone();
         image.py().detach(|| {
             let planes = frame
                 .planes()
@@ -97,6 +99,7 @@ impl Device {
                 device: self.inner.clone(),
                 bit_depth,
                 planes,
+                layout,
             })
         })
     }
@@ -129,7 +132,13 @@ impl Device {
             shaped_view(&owner, plane.shape, code)
         };
         match frame.planes.as_slice() {
-            [plane] => download(plane),
+            [plane] => {
+                let pixels = download(plane)?;
+                match &frame.layout {
+                    Some(layout) => crate::gambaran::image(layout, &pixels),
+                    None => Ok(pixels),
+                }
+            }
             [y, u, v] => {
                 PyTuple::new(py, [download(y)?, download(u)?, download(v)?]).map(Bound::into_any)
             }
@@ -154,6 +163,8 @@ pub(crate) struct GpuFrame {
     pub(crate) bit_depth: u8,
     #[cfg(feature = "vulkan")]
     planes: Vec<GpuPlane>,
+    #[cfg(feature = "vulkan")]
+    layout: Option<Arc<ImageLayout>>,
 }
 
 #[cfg(feature = "vulkan")]
@@ -215,6 +226,7 @@ impl GpuFrame {
             device: self.device.clone(),
             bit_depth: self.bit_depth,
             planes,
+            layout: self.layout.clone(),
         })
     }
 
@@ -246,6 +258,7 @@ impl GpuFrame {
             device: self.device.clone(),
             bit_depth: self.bit_depth,
             planes,
+            layout: self.layout.clone(),
         })
     }
 }

@@ -8,6 +8,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Pass `gambaran.Image` objects directly. Filters and Vulkan downloads return a
+  new `gambaran.Image`, and the bit depth is read from the image. Palette,
+  CMYK, Lab, and XYZ images are refused in place of being read as gray or RGB.
 - `deblur.Method` names the deblur methods. The integers 0 and 1 still work.
 
 ### Changed

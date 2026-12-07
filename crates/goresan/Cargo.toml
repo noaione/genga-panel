@@ -18,6 +18,7 @@ pyo3.workspace = true
 thiserror.workspace = true
 
 nimages.workspace = true
+gambaran-dasar.workspace = true
 mangaspreads = { path = "../mangaspreads" }
 mangacolor = { path = "../mangacolor" }
 goresan-vulkan = { path = "../goresan-vulkan", optional = true }
