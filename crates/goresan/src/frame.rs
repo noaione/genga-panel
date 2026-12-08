@@ -1,8 +1,6 @@
 use std::mem::size_of_val;
 use std::slice;
-use std::sync::Arc;
 
-use gambaran_dasar::python::ImageLayout;
 use nimages::histogram::Histogram;
 use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyMemoryError, PyTypeError, PyValueError};
@@ -125,7 +123,7 @@ pub(crate) struct Frame {
     planes: Planes,
     pub(crate) format: Format,
     /// Set when the input was a gambaran image, so the output is one too.
-    pub(crate) layout: Option<Arc<ImageLayout>>,
+    pub(crate) source: Option<Py<PyAny>>,
 }
 
 impl Frame {
@@ -143,13 +141,11 @@ impl Frame {
         allow_float: bool,
         packed_channels: &[usize],
     ) -> PyResult<Self> {
-        let layout = gambaran::layout(image)?;
-        let bit_depth = match &layout {
-            Some(layout) => {
-                gambaran::bit_depth((!layout.float).then_some(layout.bit_depth), bit_depth)?
-            }
-            None => bit_depth,
+        let (samples, bit_depth, source) = match gambaran::input(image, bit_depth)? {
+            Some((samples, depth)) => (samples, depth, Some(image.clone().unbind())),
+            None => (image.clone(), bit_depth, None),
         };
+        let image = &samples;
         let (planes, format) = if let Ok(tuple) = image.cast::<PyTuple>() {
             let (y, u, v): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
                 tuple.extract()?;
@@ -177,7 +173,7 @@ impl Frame {
         Ok(Self {
             planes,
             format,
-            layout: layout.map(Arc::new),
+            source,
         })
     }
 
@@ -207,19 +203,13 @@ impl Frame {
     }
 
     pub(crate) fn into_python(self, py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-        match self.planes {
-            Planes::Packed(plane) => {
-                let pixels = plane.into_python(py)?;
-                match self.layout {
-                    Some(layout) => gambaran::image(&layout, &pixels),
-                    None => Ok(pixels),
-                }
-            }
+        let planes = match self.planes {
+            Planes::Packed(plane) => vec![plane.into_python(py)?],
             Planes::Yuv([y, u, v]) => {
-                let planes = [y.into_python(py)?, u.into_python(py)?, v.into_python(py)?];
-                PyTuple::new(py, planes).map(Bound::into_any)
+                vec![y.into_python(py)?, u.into_python(py)?, v.into_python(py)?]
             }
-        }
+        };
+        gambaran::output(py, self.source.as_ref(), planes)
     }
 
     pub(crate) fn histogram(&self, median_filter: bool) -> PyResult<Histogram> {

@@ -3,7 +3,7 @@
 use gambaran_dasar::python::ImageLayout;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::PyTuple;
 
 /// Whether `object` is a `gambaran.Image`, without importing gambaran.
 pub(crate) fn is_image(object: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -38,17 +38,36 @@ pub(crate) fn bit_depth(own: Option<u8>, given: Option<u8>) -> PyResult<Option<u
     Ok(own)
 }
 
-/// A new gambaran image of `pixels`, in the mode, depth and profile of `layout`.
-pub(crate) fn image<'py>(
-    layout: &ImageLayout,
-    pixels: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = pixels.py();
-    let options = PyDict::new(py);
-    options.set_item("bit_depth", layout.bit_depth)?;
-    if let Some(profile) = &layout.icc_profile {
-        options.set_item("profile", PyBytes::new(py, profile))?;
+/// What to read for a gambaran image, as its samples and their depth.
+pub(crate) fn input<'py>(
+    object: &Bound<'py, PyAny>,
+    given: Option<u8>,
+) -> PyResult<Option<(Bound<'py, PyAny>, Option<u8>)>> {
+    if !is_image(object)? {
+        return Ok(None);
     }
-    py.import("gambaran")?
-        .call_method("from_array", (pixels, &layout.mode), Some(&options))
+    // YUVA is left to `layout` to refuse: the filters have no use for alpha.
+    if object.getattr("mode")?.extract::<String>()? == "YUV" {
+        let depth = object.getattr("bit_depth")?.extract()?;
+        let depth = bit_depth(Some(depth), given)?;
+        return Ok(Some((object.getattr("planes")?, depth)));
+    }
+    let Some(layout) = layout(object)? else {
+        return Ok(None);
+    };
+    let depth = bit_depth((!layout.float).then_some(layout.bit_depth), given)?;
+    Ok(Some((object.clone(), depth)))
+}
+
+/// Filtered planes as buffers, or in a copy of the image they came from.
+pub(crate) fn output<'py>(
+    py: Python<'py>,
+    source: Option<&Py<PyAny>>,
+    mut planes: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match source {
+        Some(image) => image.bind(py).call_method1("with_planes", (planes,)),
+        None if planes.len() == 1 => Ok(planes.remove(0)),
+        None => PyTuple::new(py, planes).map(Bound::into_any),
+    }
 }

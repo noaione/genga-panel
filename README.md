@@ -148,8 +148,9 @@ sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 
 `gambaran` is not installed as a dependency of `goresan`, but if you use it,
 you can pass a `gambaran.Image` directly wherever a buffer is accepted. Its bit
-depth is read from the image, and filters return a new `gambaran.Image` with the
-same mode, bit depth, and ICC profile (EXIF and DPI are not carried over).
+depth is read from the image, and filters return a copy of it with the filtered
+samples, keeping its mode, bit depth, subsampling, and metadata. This needs a
+`gambaran` with `Image.with_planes`.
 
 ```python
 import gambaran
@@ -162,8 +163,9 @@ leveled = levels.apply(page, stats=stats, auto_gamma=True)  # returns a gambaran
 
 - Palette (`P`), `CMYK`, `Lab`, and `XYZ` images are refused; call `convert()`
   first.
-- `peaks` and `gray_shades` read the luma plane of a `YUV` `gambaran.Image`,
-  while filters and GPU uploads require `convert()` or passing `image.planes`.
+- `levels` and `posterize` map the U and V planes of a `YUV` image along with
+  Y, which can tint it. Use `convert("L")` first for a gray page.
+- `YUVA` images work with `peaks` and `gray_shades` only.
 - `Device.download()` also returns a `gambaran.Image` when given a `GpuFrame`
   uploaded from one.
 
