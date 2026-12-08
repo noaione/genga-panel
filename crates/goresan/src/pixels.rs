@@ -78,9 +78,9 @@ impl Shape {
         self.channel_axis.unwrap_or(1)
     }
 
-    pub(crate) fn without_alpha(self) -> Self {
+    pub(crate) fn with_channels(self, channels: usize) -> Self {
         Self {
-            channel_axis: Some(self.channels() - 1),
+            channel_axis: Some(channels),
             ..self
         }
     }

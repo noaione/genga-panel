@@ -3,7 +3,7 @@ use nimages::posterize::{self, PosterizeError};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::frame::{Frame, max_sample};
+use crate::frame::{Frame, HistogramInput, max_sample};
 use crate::gambaran;
 #[cfg(feature = "vulkan")]
 use crate::gpu::GpuFrame;
@@ -87,6 +87,18 @@ fn apply_posterize<'py>(
         let page16 = gambaran::to_integer(&page)?;
         let result = apply_posterize(&page16, bits, method, shades, None)?;
         return gambaran::to_float(&result, &page);
+    }
+    if gambaran::is_palette(image)? {
+        gambaran::check_depth(image, bit_depth)?;
+        let bits = resolve_bits(bits, shades.as_deref(), 8)?;
+        let table = if method == 1 {
+            // Fitted to the colours as often as the page uses them.
+            let (histogram, _) = HistogramInput::read(image, None)?.count(false)?;
+            fitted_table(&histogram, bits, 8)?
+        } else {
+            evenly_spaced_table(bits, 8)?
+        };
+        return gambaran::map_palette(image, &table);
     }
     let py = image.py();
     #[cfg(feature = "vulkan")]

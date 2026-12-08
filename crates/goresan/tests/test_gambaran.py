@@ -83,18 +83,15 @@ def test_deep_images_match_plain_buffers(depth):
     assert peaks.analyze(image).black == peaks.analyze(array, bit_depth=depth).black
 
 
-@pytest.mark.parametrize("mode", ["P", "CMYK", "LAB", "XYZ", "CMYKA", "LABA"])
+@pytest.mark.parametrize("mode", ["CMYK", "CMYKA", "XYZ"])
 def test_other_colour_spaces_are_filtered_as_rgb(mode):
     base = page("RGBA" if mode.endswith("A") else "RGB", 16 if mode == "XYZ" else 8)
     rgb = "RGBA" if mode.endswith("A") else "RGB"
-    if mode == "P":
-        image = base.quantize()
-        converted = image.convert()
-    elif mode.startswith("CMYK"):
+    if mode.startswith("CMYK"):
         image = base.convert(mode)
         converted = image.convert(rgb)
     else:
-        image = base.icc_transform("lab" if mode.startswith("LAB") else _xyz_profile())
+        image = base.icc_transform(_xyz_profile())
         converted = image.icc_transform("srgb")
     assert converted.mode == rgb
     depth = converted.bit_depth
@@ -110,11 +107,65 @@ def _xyz_profile():
     return XYZ_PROFILE.read_bytes()
 
 
-def test_lab_without_a_profile_is_read_as_lab():
-    image = gambaran.from_array(np.full((8, 8, 3), (128, 128, 128), np.uint8), "LAB")
-    assert_same(
-        posterize.apply(image, bits=4), posterize.apply(image.icc_transform("srgb", input_profile="lab"), bits=4)
-    )
+def palette_page(tmp_path, transparent):
+    from PIL import Image
+
+    path = tmp_path / "page.png"
+    source = Image.fromarray(samples(3)).quantize(32)
+    if transparent:
+        source.info["transparency"] = 0
+    source.save(path, dpi=(300, 300))
+    image = gambaran.open(path)
+    assert image.mode == "P"
+    assert image.convert().mode == ("RGBA" if transparent else "RGB")
+    return image
+
+
+@pytest.mark.parametrize("transparent", [False, True])
+def test_palette_levels_and_posterize_edit_the_colours(tmp_path, transparent):
+    image = palette_page(tmp_path, transparent)
+    expanded = image.convert()
+    stats = peaks.analyze(image)
+    assert stats.black == peaks.analyze(expanded).black
+    for apply in (*operations(8), lambda page: levels.apply(page, stats=stats, auto_gamma=True)):
+        result = apply(image)
+        if result.mode != "P":
+            # deblur makes new colours, so it cannot stay a palette.
+            assert_same(result, apply(expanded))
+            continue
+        assert result.dpi == image.dpi
+        np.testing.assert_array_equal(np.asarray(result), np.asarray(image))
+        assert_same(result.convert(), apply(expanded))
+
+
+@pytest.mark.parametrize("depth", [8, 10, 16, 32])
+@pytest.mark.parametrize("mode", ["LAB", "LABA"])
+def test_lab_filters_change_only_lightness(mode, depth):
+    data = samples(len(mode), depth)
+    image = gambaran.from_array(data, mode, bit_depth=depth).with_profile("lab")
+    lightness = gambaran.from_array(np.ascontiguousarray(data[..., 0]), bit_depth=depth)
+    applied = list(operations(depth))
+    if depth == 32:
+        stats = peaks.analyze(image)
+        assert stats.bit_depth == 16
+        applied += [
+            lambda page: posterize.apply(page, bits=2),
+            lambda page: levels.apply(page, stats=stats),
+        ]
+    for apply in applied:
+        result = apply(image)
+        assert (result.mode, result.bit_depth, result.icc_profile) == (mode, depth, image.icc_profile)
+        got = np.asarray(result)
+        np.testing.assert_array_equal(got[..., 0], np.asarray(apply(lightness)))
+        np.testing.assert_array_equal(got[..., 1:], data[..., 1:])
+    assert peaks.analyze(image).black == peaks.analyze(lightness).black
+    assert len(gray_shades.analyze(image)) == len(gray_shades.analyze(lightness))
+
+
+def test_detectors_read_lab_without_a_profile_as_lab():
+    image = gambaran.from_array(samples(3), "LAB")
+    converted = image.icc_transform("srgb", input_profile="lab")
+    assert spreads.edge_features(image).left == spreads.edge_features(np.asarray(converted)).left
 
 
 def test_xyz_without_a_profile_is_refused():
@@ -243,6 +294,9 @@ def test_vulkan_matches_the_cpu_for_every_image():
             restored = device.download(deblur.apply(resident))
             np.testing.assert_allclose(np.asarray(restored), np.asarray(deblur.apply(image)), atol=1e-6)
             continue
-        assert_same(device.download(posterize.apply(resident, bits=2)), posterize.apply(image, bits=2))
-        assert_same(device.download(levels.apply(resident)), levels.apply(image))
+        for apply in (lambda page: posterize.apply(page, bits=2), levels.apply):
+            expected = apply(image)
+            # A frame holds pixels, so a palette comes back expanded.
+            expected = expected.convert() if expected.mode == "P" else expected
+            assert_same(device.download(apply(resident)), expected)
         assert peaks.analyze(resident).black == peaks.analyze(image).black

@@ -1,11 +1,15 @@
 //! Reading and returning `gambaran.Image` without requiring gambaran at runtime.
 //!
-//! The filters work on gray, RGB and YUV samples. Other images are converted by
-//! gambaran first, and the result stays in the converted mode.
+//! The filters work on gray, RGB and YUV samples, and on the lightness of Lab.
+//! `levels` and `posterize` edit the colours of a palette. Other images are
+//! converted by gambaran first, and the result stays in the converted mode.
 
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyMemoryView, PyTuple};
+
+use crate::lut::LookupTable;
 
 /// Whether `object` is a `gambaran.Image`, without importing gambaran.
 pub(crate) fn is_image(object: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -50,22 +54,25 @@ fn rgb_mode(mode: &str) -> &'static str {
     if mode.ends_with('A') { "RGBA" } else { "RGB" }
 }
 
-/// The same picture as gray, RGB or full range YUV samples, with any alpha.
+fn to_srgb<'py>(image: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let options = PyDict::new(image.py());
+    // Lab means the same without a profile; XYZ does not say enough.
+    if image.getattr("icc_profile")?.is_none() && mode(image)?.starts_with("LAB") {
+        options.set_item("input_profile", "lab")?;
+    }
+    image.call_method("icc_transform", ("srgb",), Some(&options))
+}
+
+/// The same picture as gray, RGB, Lab or full range YUV samples, with any alpha.
 pub(crate) fn colour<'py>(image: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = image.py();
     let mode = mode(image)?;
-    let profiled = || -> PyResult<bool> { Ok(!image.getattr("icc_profile")?.is_none()) };
     match mode.as_str() {
         "P" => image.call_method0("convert"),
-        "CMYK" | "CMYKA" if !profiled()? => convert(image, rgb_mode(&mode), None),
-        "LAB" | "LABA" if !profiled()? => {
-            let options = PyDict::new(py);
-            options.set_item("input_profile", "lab")?;
-            image.call_method("icc_transform", ("srgb",), Some(&options))
+        "CMYK" | "CMYKA" if image.getattr("icc_profile")?.is_none() => {
+            convert(image, rgb_mode(&mode), None)
         }
-        "CMYK" | "CMYKA" | "LAB" | "LABA" | "XYZ" | "XYZA" => {
-            image.call_method1("icc_transform", ("srgb",))
-        }
+        "CMYK" | "CMYKA" | "XYZ" | "XYZA" => to_srgb(image),
         "YUV" | "YUVA" => {
             let cicp: Option<(u8, u8, u8, bool)> = image.getattr("cicp")?.extract()?;
             match cicp {
@@ -112,11 +119,11 @@ pub(crate) fn detector_input<'py>(
     image: &Bound<'py, PyAny>,
     gray: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    // Converting out of YUV handles range and matrix itself.
-    let image = if mode(image)?.starts_with("YUV") {
-        image.clone()
-    } else {
-        colour(image)?
+    let image = match mode(image)?.as_str() {
+        // Converting out of YUV handles range and matrix itself.
+        "YUV" | "YUVA" => image.clone(),
+        "LAB" | "LABA" => to_srgb(image)?,
+        _ => colour(image)?,
     };
     let mode = mode(&image)?;
     let target = match mode.as_str() {
@@ -145,9 +152,39 @@ pub(crate) fn output<'py>(
     };
     let image = source.bind(py);
     match mode(image)?.as_str() {
-        "LA" | "RGBA" => planes[0] = crate::frame::restore_alpha(image, &planes[0])?,
+        "LA" | "RGBA" | "LAB" | "LABA" => {
+            planes[0] = crate::frame::restore_channels(image, &planes[0])?;
+        }
         "YUVA" => planes.push(image.getattr("planes")?.get_item(3)?),
         _ => {}
     }
     image.call_method1("with_planes", (planes,))
+}
+
+pub(crate) fn is_palette(object: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(is_image(object)? && mode(object)? == "P")
+}
+
+/// A palette image with `table` applied to its colours, not to their alpha.
+pub(crate) fn map_palette<'py>(
+    image: &Bound<'py, PyAny>,
+    table: &LookupTable,
+) -> PyResult<Bound<'py, PyAny>> {
+    let LookupTable::U8(table) = table else {
+        return Err(PyValueError::new_err("a palette is 8-bit"));
+    };
+    let py = image.py();
+    let palette = PyBuffer::<u8>::get(&image.getattr("palette")?)?;
+    let &[count, width @ (3 | 4)] = palette.shape() else {
+        return Err(PyValueError::new_err("a palette is (entries, 3 or 4)"));
+    };
+    let mut entries = palette.to_vec(py)?;
+    for entry in entries.chunks_exact_mut(width) {
+        for sample in &mut entry[..3] {
+            *sample = table[usize::from(*sample)];
+        }
+    }
+    let colours = PyMemoryView::from(PyBytes::new(py, &entries).as_any())?
+        .call_method1("cast", ("B", (count, width)))?;
+    image.call_method1("with_palette", (colours,))
 }

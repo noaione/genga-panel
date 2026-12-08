@@ -47,51 +47,53 @@ pub(crate) struct Plane {
     pub(crate) samples: Samples,
 }
 
-/// A packed image's colour samples, without the alpha that ends each pixel.
-fn without_alpha<T: Copy>(samples: &[T], channels: usize) -> Vec<T> {
+/// The first `kept` channels of every pixel in a packed image.
+fn leading<T: Copy>(samples: &[T], channels: usize, kept: usize) -> Vec<T> {
     samples
         .chunks_exact(channels)
-        .flat_map(|pixel| &pixel[..channels - 1])
+        .flat_map(|pixel| &pixel[..kept])
         .copied()
         .collect()
 }
 
-fn replace_colour<T: Copy>(samples: &mut [T], colour: &[T], channels: usize) {
-    for (pixel, colour) in samples
+fn replace_leading<T: Copy>(samples: &mut [T], filtered: &[T], channels: usize, kept: usize) {
+    for (pixel, filtered) in samples
         .chunks_exact_mut(channels)
-        .zip(colour.chunks_exact(channels - 1))
+        .zip(filtered.chunks_exact(kept))
     {
-        pixel[..channels - 1].copy_from_slice(colour);
+        pixel[..kept].copy_from_slice(filtered);
     }
 }
 
-/// Put filtered colour samples back beside the alpha of a gray or RGB image.
-pub(crate) fn restore_alpha<'py>(
+/// Put filtered channels back beside the ones the filters left alone: the alpha
+/// of gray or RGB, or everything but the lightness of Lab.
+pub(crate) fn restore_channels<'py>(
     image: &Bound<'py, PyAny>,
-    colour: &Bound<'py, PyAny>,
+    filtered: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let depth = gambaran::depth(image)?;
-    let (mut full, _) = Plane::read(image, &[2, 4], depth, true)?;
-    let (colour, _) = Plane::read(colour, &[1, 3], depth, true)?;
+    let (mut full, _) = Plane::read(image, &[2, 3, 4], depth, true)?;
+    let (filtered, _) = Plane::read(filtered, &[1, 3], depth, true)?;
     let channels = full.shape.channels();
-    match (&mut full.samples, &colour.samples) {
-        (Samples::U8(full), Samples::U8(colour)) => replace_colour(full, colour, channels),
-        (Samples::U16(full), Samples::U16(colour)) => replace_colour(full, colour, channels),
-        (Samples::F32(full), Samples::F32(colour)) => replace_colour(full, colour, channels),
-        _ => return Err(PyTypeError::new_err("alpha and colour samples differ")),
+    let kept = filtered.shape.channels();
+    match (&mut full.samples, &filtered.samples) {
+        (Samples::U8(full), Samples::U8(new)) => replace_leading(full, new, channels, kept),
+        (Samples::U16(full), Samples::U16(new)) => replace_leading(full, new, channels, kept),
+        (Samples::F32(full), Samples::F32(new)) => replace_leading(full, new, channels, kept),
+        _ => return Err(PyTypeError::new_err("filtered and kept samples differ")),
     }
     full.into_python(image.py())
 }
 
 impl Plane {
-    fn drop_alpha(&mut self) {
+    fn keep_leading(&mut self, kept: usize) {
         let channels = self.shape.channels();
         match &mut self.samples {
-            Samples::U8(samples) => *samples = without_alpha(samples, channels),
-            Samples::U16(samples) => *samples = without_alpha(samples, channels),
-            Samples::F32(samples) => *samples = without_alpha(samples, channels),
+            Samples::U8(samples) => *samples = leading(samples, channels, kept),
+            Samples::U16(samples) => *samples = leading(samples, channels, kept),
+            Samples::F32(samples) => *samples = leading(samples, channels, kept),
         }
-        self.shape = self.shape.without_alpha();
+        self.shape = self.shape.with_channels(kept);
     }
 
     fn read(
@@ -244,8 +246,10 @@ impl Frame {
             Self::read(colour.as_any(), depth, allow_float)?
         } else {
             let (mut plane, format) = Plane::read(&image, &[1, 2, 3, 4], depth, allow_float)?;
-            if matches!(mode.as_str(), "LA" | "RGBA") {
-                plane.drop_alpha();
+            match mode.as_str() {
+                "LA" | "RGBA" => plane.keep_leading(plane.shape.channels() - 1),
+                "LAB" | "LABA" => plane.keep_leading(1),
+                _ => {}
             }
             Self {
                 planes: Planes::Packed(plane),

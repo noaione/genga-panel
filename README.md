@@ -150,7 +150,7 @@ sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 you can pass a `gambaran.Image` directly wherever a buffer is accepted. Its bit
 depth is read from the image, and filters return a copy of it with the filtered
 samples and the same metadata. This needs a `gambaran` with
-`Image.with_planes`.
+`Image.with_planes`, `Image.with_palette`, and depth conversion for `LAB`.
 
 ```python
 import gambaran
@@ -167,13 +167,18 @@ Every mode works with every operation:
 | --- | --- | --- |
 | `L`, `RGB` | Filtered as they are | Luma |
 | `LA`, `RGBA` | Colour is filtered, alpha is kept | Alpha is ignored |
-| `P`, `CMYK`, `LAB`, `XYZ` | Converted first; **the result is RGB(A)** | Of the converted image |
+| `P` | `levels` and `posterize` edit the palette; `deblur` **returns RGB(A)** | Of the pixels it shows |
+| `LAB`, `LABA` | Only L changes; a, b, and alpha are kept | L channel |
+| `CMYK`, `XYZ` | Converted first; **the result is RGB(A)** | Of the converted image |
 | `YUV`, `YUVA` | Only Y changes; chroma and alpha are kept | Y plane |
 | Float (`F`, 32-bit) | The result stays float | At 16 bits |
 
-- `CMYK`, `LAB`, and `XYZ` are converted to sRGB with their ICC profile. Without
-  one, `CMYK` uses `gambaran`'s plain formula, `LAB` is read as D50 Lab, and
-  `XYZ` is refused.
+- `CMYK` and `XYZ` are converted to sRGB with their ICC profile. Without one,
+  `CMYK` uses `gambaran`'s plain formula and `XYZ` is refused.
+- For `LAB`, endpoints and peak statistics are in L values, which are not the
+  same as sRGB gray values.
+- `spreads` and color detection convert `LAB` to sRGB, reading it as D50 Lab
+  when it has no profile.
 - Limited-range YUV, as lossy WebP decodes, is converted to full range first, and
   the result is full range.
 - `levels` with fixed endpoints and `deblur` run on float samples. `posterize`
@@ -182,8 +187,9 @@ Every mode works with every operation:
   detection lays alpha over white; color detection ignores it. Float samples are
   not gamma encoded for them.
 
-`Device.upload()` takes the same images and `Device.download()` returns one. The
-GPU's own format limits still apply: a float frame only supports `deblur`, and
+`Device.upload()` takes the same images and `Device.download()` returns one. A
+`P` image is uploaded as its pixels, so it comes back as RGB(A). The GPU's own
+format limits still apply: a float frame only supports `deblur`, and
 color detection needs an 8-bit RGB frame. In those cases pass the image itself,
 or upload `page.convert(bit_depth=16)`.
 

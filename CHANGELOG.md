@@ -10,9 +10,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - Pass `gambaran.Image` objects directly, in any mode. Filters and Vulkan
   downloads return a copy with the same metadata, and the bit depth is read from
-  the image. This needs `gambaran.Image.with_planes`. Alpha is kept, YUV images
-  have only their luma changed, and palette, CMYK, Lab, and XYZ images are
-  converted to RGB(A).
+  the image. This needs `gambaran.Image.with_planes` and `with_palette`. Alpha
+  is kept, YUV and Lab images have only their luma or lightness changed, and
+  `levels` and `posterize` edit a palette in place. CMYK and XYZ images, and
+  deblurred palette images, are returned as RGB(A).
 - `deblur.Method` names the deblur methods. The integers 0 and 1 still work.
 
 ### Changed

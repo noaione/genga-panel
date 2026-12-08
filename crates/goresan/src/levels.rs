@@ -141,6 +141,10 @@ fn apply_levels<'py>(
         auto_gamma,
         stats,
     };
+    if gambaran::is_palette(image)? {
+        gambaran::check_depth(image, bit_depth)?;
+        return gambaran::map_palette(image, &adjustment.table(8)?);
+    }
     let py = image.py();
     #[cfg(feature = "vulkan")]
     if let Ok(frame) = image.cast::<GpuFrame>() {
