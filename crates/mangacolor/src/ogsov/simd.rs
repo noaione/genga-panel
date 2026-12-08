@@ -38,20 +38,13 @@ pub(super) fn scan(
         let reds = rgb.red.row(y);
         let greens = rgb.green.row(y);
         let blues = rgb.blue.row(y);
-        // SAFETY: NEON is part of the aarch64 baseline, AVX2 is on for the whole
-        // crate wherever the x86 module is compiled, and the kernel reads only the
-        // rows it is handed.
-        #[cfg(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", target_feature = "avx2")
-        ))]
+        // SAFETY: NEON is part of the aarch64 baseline, the x86 module detects
+        // what its kernels need, and they read only the rows they are handed.
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         unsafe {
             hits = vector::row(reds, greens, blues, histogram, lookup, threshold, hits);
         }
-        #[cfg(not(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", target_feature = "avx2")
-        )))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             hits = scalar::row(reds, greens, blues, histogram, lookup, threshold, hits);
         }
@@ -63,13 +56,7 @@ pub(super) fn scan(
 ///
 /// Where a vector kernel is compiled in it runs instead and this is kept as the
 /// definition it has to match, which is why it may be unused.
-#[cfg_attr(
-    any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), allow(dead_code))]
 mod scalar {
     use super::super::{MASK_HIT_CAP, distance_squared};
     use crate::lookup::LookupTable;
@@ -184,35 +171,29 @@ mod neon {
 
 #[cfg(target_arch = "aarch64")]
 use neon as vector;
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(target_arch = "x86_64")]
 use x86 as vector;
 
-/// The x86-64 scan, compiled in only where the build was told the CPU level.
+/// The x86-64 scan, selected at run time.
 ///
 /// The scatter is the scalar one and only the mask test is vectorised, as on
-/// NEON.  The AVX2 build answers it thirty-two pixels at a time with a byte
-/// compare and `movemask`; the AVX-512 build sixty-four at a time with a
-/// compare straight into a mask register.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+/// NEON.  AVX2 answers it thirty-two pixels at a time with a byte compare and
+/// `movemask`; AVX-512 sixty-four at a time with a compare straight into a mask
+/// register.
+#[cfg(target_arch = "x86_64")]
 mod x86 {
     use std::arch::x86_64::*;
 
     use super::super::{MASK_HIT_CAP, distance_squared};
     use crate::lookup::LookupTable;
 
-    /// How many pixels one mask test covers.
-    #[cfg(target_feature = "avx512bw")]
-    const WIDE: usize = 64;
-    #[cfg(not(target_feature = "avx512bw"))]
-    const WIDE: usize = 32;
-
     /// The candidates in one group: bit `i` is set when pixel `index + i` has a
     /// channel spread of at least `min_spread`.
     ///
-    /// SAFETY: `WIDE` bytes are readable at `index` in every slice.
-    #[cfg(not(target_feature = "avx512bw"))]
+    /// SAFETY: AVX2, and thirty-two bytes readable at `index` in every slice.
     #[inline]
-    unsafe fn candidates(
+    #[target_feature(enable = "avx2")]
+    unsafe fn candidates_avx2(
         reds: &[u8],
         greens: &[u8],
         blues: &[u8],
@@ -235,10 +216,10 @@ mod x86 {
 
     /// As above, sixty-four pixels into a mask register.
     ///
-    /// SAFETY: `WIDE` bytes are readable at `index` in every slice.
-    #[cfg(target_feature = "avx512bw")]
+    /// SAFETY: AVX-512BW, and sixty-four bytes readable at `index` in every slice.
     #[inline]
-    unsafe fn candidates(
+    #[target_feature(enable = "avx512bw")]
+    unsafe fn candidates_avx512(
         reds: &[u8],
         greens: &[u8],
         blues: &[u8],
@@ -270,9 +251,10 @@ mod x86 {
     /// store instead of thirty-two read-modify-writes to the same word, which
     /// would each wait for the one before.
     ///
-    /// SAFETY: thirty-two bytes are readable at each pointer, and the histogram
+    /// SAFETY: AVX2, thirty-two bytes readable at each pointer, and the histogram
     /// holds one bin per possible distance.
     #[inline]
+    #[target_feature(enable = "avx2")]
     unsafe fn count32(reds: *const u8, greens: *const u8, blues: *const u8, histogram: *mut u32) {
         unsafe {
             let zero = _mm256_setzero_si256();
@@ -280,18 +262,15 @@ mod x86 {
             let green = _mm256_loadu_si256(greens as *const __m256i);
             let blue = _mm256_loadu_si256(blues as *const __m256i);
 
-            #[inline(always)]
+            #[inline]
+            #[target_feature(enable = "avx2")]
             unsafe fn squares(red: __m256i, green: __m256i, blue: __m256i) -> (__m256i, __m256i) {
-                unsafe {
-                    let twice_dx = _mm256_slli_epi16::<1>(_mm256_sub_epi16(red, green));
-                    let yb = _mm256_sub_epi16(
-                        _mm256_add_epi16(red, green),
-                        _mm256_slli_epi16::<1>(blue),
-                    );
-                    let low = _mm256_unpacklo_epi16(twice_dx, yb);
-                    let high = _mm256_unpackhi_epi16(twice_dx, yb);
-                    (_mm256_madd_epi16(low, low), _mm256_madd_epi16(high, high))
-                }
+                let twice_dx = _mm256_slli_epi16::<1>(_mm256_sub_epi16(red, green));
+                let yb =
+                    _mm256_sub_epi16(_mm256_add_epi16(red, green), _mm256_slli_epi16::<1>(blue));
+                let low = _mm256_unpacklo_epi16(twice_dx, yb);
+                let high = _mm256_unpackhi_epi16(twice_dx, yb);
+                (_mm256_madd_epi16(low, low), _mm256_madd_epi16(high, high))
             }
 
             let (d0, d1) = squares(
@@ -327,11 +306,16 @@ mod x86 {
         }
     }
 
-    /// Count one row, continuing from the hits counted so far.
+    /// The row walk, `WIDE` pixels per mask test.
     ///
-    /// SAFETY: the three slices are the same length, and the histogram holds
-    /// one bin per possible distance.
-    pub(super) unsafe fn row(
+    /// Inlined into its callers so that it is compiled with their CPU features.
+    ///
+    /// SAFETY: AVX2, three slices of one length, a histogram with one bin per
+    /// possible distance, and `candidates` accepting every `index` that has
+    /// `WIDE` pixels left.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn walk<const WIDE: usize>(
         reds: &[u8],
         greens: &[u8],
         blues: &[u8],
@@ -339,15 +323,10 @@ mod x86 {
         lookup: &LookupTable,
         threshold: u16,
         mut hits: u32,
+        candidates: impl Fn(usize) -> u64,
     ) -> u32 {
         unsafe {
             let count = reds.len();
-            // 256 means "nothing can hit"; narrowing that to `u8` would wrap
-            // to zero and make every pixel a candidate.
-            #[cfg(target_feature = "avx512bw")]
-            let min_spread = _mm512_set1_epi8(threshold.min(255) as u8 as i8);
-            #[cfg(not(target_feature = "avx512bw"))]
-            let min_spread = _mm256_set1_epi8(threshold.min(255) as u8 as i8);
             let min_spread_wide = threshold as i32;
             let mut index = 0usize;
             while index + WIDE <= count {
@@ -365,7 +344,7 @@ mod x86 {
                     offset += 32;
                 }
                 if hits < MASK_HIT_CAP {
-                    let mut bits = candidates(reds, greens, blues, index, min_spread);
+                    let mut bits = candidates(index);
                     // Only the candidates are looked at, one set bit each.
                     while bits != 0 {
                         let offset = index + bits.trailing_zeros() as usize;
@@ -399,15 +378,94 @@ mod x86 {
             hits
         }
     }
+
+    /// SAFETY: as [`row`], with the `avx2` feature.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn row_avx2(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        histogram: &mut [u32],
+        lookup: &LookupTable,
+        threshold: u16,
+        hits: u32,
+    ) -> u32 {
+        // 256 means "nothing can hit"; narrowing that to `u8` would wrap to
+        // zero and make every pixel a candidate.
+        let min_spread = _mm256_set1_epi8(threshold.min(255) as u8 as i8);
+        // SAFETY: the caller's contract, and `walk` only passes indices with
+        // 32 pixels left.
+        unsafe {
+            walk::<32>(
+                reds,
+                greens,
+                blues,
+                histogram,
+                lookup,
+                threshold,
+                hits,
+                |index| candidates_avx2(reds, greens, blues, index, min_spread),
+            )
+        }
+    }
+
+    /// SAFETY: as [`row`], with the `avx512bw` feature.
+    #[target_feature(enable = "avx512bw")]
+    unsafe fn row_avx512(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        histogram: &mut [u32],
+        lookup: &LookupTable,
+        threshold: u16,
+        hits: u32,
+    ) -> u32 {
+        // 256 means "nothing can hit"; narrowing that to `u8` would wrap to
+        // zero and make every pixel a candidate.
+        let min_spread = _mm512_set1_epi8(threshold.min(255) as u8 as i8);
+        // SAFETY: the caller's contract, and `walk` only passes indices with
+        // 64 pixels left.
+        unsafe {
+            walk::<64>(
+                reds,
+                greens,
+                blues,
+                histogram,
+                lookup,
+                threshold,
+                hits,
+                |index| candidates_avx512(reds, greens, blues, index, min_spread),
+            )
+        }
+    }
+
+    /// Count one row, continuing from the hits counted so far.
+    ///
+    /// SAFETY: the three slices are the same length, and the histogram holds
+    /// one bin per possible distance.
+    pub(super) unsafe fn row(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        histogram: &mut [u32],
+        lookup: &LookupTable,
+        threshold: u16,
+        hits: u32,
+    ) -> u32 {
+        // SAFETY: each kernel runs only after its feature was detected.
+        unsafe {
+            if is_x86_feature_detected!("avx512bw") {
+                row_avx512(reds, greens, blues, histogram, lookup, threshold, hits)
+            } else if is_x86_feature_detected!("avx2") {
+                row_avx2(reds, greens, blues, histogram, lookup, threshold, hits)
+            } else {
+                super::scalar::row(reds, greens, blues, histogram, lookup, threshold, hits)
+            }
+        }
+    }
 }
 
-#[cfg(all(
-    test,
-    any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    )
-))]
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod tests {
     use super::super::{HISTOGRAM_LEN, MASK_HIT_CAP};
     use super::*;
@@ -461,10 +519,7 @@ mod tests {
     /// The vector scan has to leave the same histogram and report the same
     /// capped hit count as the scalar one, on every row shape and tail length,
     /// including a count that starts at or beyond the cap.
-    #[cfg(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[test]
     fn the_vector_scan_matches_the_scalar_one() {
         let thresholds = [0u16, 2, 5, 128, 255, 256];
@@ -483,7 +538,7 @@ mod tests {
                                 &reds, &greens, &blues, &mut want, lookup, threshold, start,
                             );
                             // SAFETY: the slices are one length and the histogram has
-                            // a bin per distance; the CPU level is the build's.
+                            // a bin per distance.
                             let actual = unsafe {
                                 vector::row(
                                     &reds, &greens, &blues, &mut got, lookup, threshold, start,
@@ -494,6 +549,18 @@ mod tests {
                                 "hits of a {length} pixel row of kind {kind} at {threshold} from {start}"
                             );
                             assert!(want == got, "histogram of a {length} pixel row");
+                            #[cfg(target_arch = "x86_64")]
+                            if is_x86_feature_detected!("avx2") {
+                                got.fill(0);
+                                // SAFETY: AVX2 was detected; otherwise as above.
+                                let actual = unsafe {
+                                    x86::row_avx2(
+                                        &reds, &greens, &blues, &mut got, lookup, threshold, start,
+                                    )
+                                };
+                                assert_eq!(actual, expected, "AVX2 hits of {length} pixels");
+                                assert!(want == got, "AVX2 histogram of {length} pixels");
+                            }
                         }
                     }
                 }

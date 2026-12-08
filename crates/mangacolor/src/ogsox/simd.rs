@@ -111,10 +111,7 @@ pub(super) fn sweep_tiles(
                 debug_assert_eq!(top, start);
                 let columns = TILE.min(width - left);
                 let (lanes, squared_lanes, maximum) = &mut chromas[tile];
-                #[cfg(any(
-                    target_arch = "aarch64",
-                    all(target_arch = "x86_64", target_feature = "avx2")
-                ))]
+                #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
                 unsafe {
                     vector::accumulate_row(
                         &rgb.red.row(y)[left..left + columns],
@@ -125,10 +122,7 @@ pub(super) fn sweep_tiles(
                         maximum,
                     );
                 }
-                #[cfg(not(any(
-                    target_arch = "aarch64",
-                    all(target_arch = "x86_64", target_feature = "avx2")
-                )))]
+                #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
                 scalar::accumulate_row(
                     &rgb.red.row(y)[left..left + columns],
                     &rgb.green.row(y)[left..left + columns],
@@ -180,17 +174,11 @@ pub(super) fn tile_hits(
         let greens = &rgb.green.row(y)[left..left + columns];
         let blues = &rgb.blue.row(y)[left..left + columns];
         // SAFETY: as in `sweep_tiles`.
-        #[cfg(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", target_feature = "avx2")
-        ))]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         unsafe {
             hits += vector::row_hits(reds, greens, blues, lookup, threshold);
         }
-        #[cfg(not(any(
-            target_arch = "aarch64",
-            all(target_arch = "x86_64", target_feature = "avx2")
-        )))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             hits += scalar::row_hits(reds, greens, blues, lookup, threshold);
         }
@@ -209,13 +197,7 @@ pub(super) fn tile_hits(
 /// what a host without NEON or AVX2 runs.  Where a vector kernel is compiled in it
 /// is the documented definition rather than the code that runs, which is why it
 /// may be unused.
-#[cfg_attr(
-    any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), allow(dead_code))]
 mod scalar {
     use super::super::REDUCTION_LANES;
     use super::{chroma_of_squared_4, counts_as_hit, squared_chroma_4};
@@ -450,17 +432,15 @@ mod neon {
 
 #[cfg(target_arch = "aarch64")]
 use neon as vector;
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(target_arch = "x86_64")]
 use x86 as vector;
 
-/// The x86-64 kernels, compiled in only where the build was told the CPU level.
+/// The x86-64 kernels, selected at run time.
 ///
-/// There is no runtime detection: the AVX2 kernels exist in the `.avx2` and
-/// `.avx512` libraries and the AVX-512 mask test only in the `.avx512` one.
-/// The AVX-512 build keeps the AVX2 chroma kernel, because a 512-bit square
-/// root and division issue at half the rate of a 256-bit one and the lanes
-/// that are accumulated are eight wide either way.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+/// AVX-512 keeps the AVX2 chroma kernel, because a 512-bit square root and
+/// division issue at half the rate of a 256-bit one and the lanes that are
+/// accumulated are eight wide either way.
+#[cfg(target_arch = "x86_64")]
 mod x86 {
     use std::arch::x86_64::*;
 
@@ -475,82 +455,151 @@ mod x86 {
 
     /// The graph's clipped chroma for eight pixels.
     ///
-    /// SAFETY: AVX2 is on for the whole crate wherever this module exists.
+    /// SAFETY: the CPU has AVX2.
     #[inline]
+    #[target_feature(enable = "avx2")]
     unsafe fn squared8(red: __m256i, green: __m256i, blue: __m256i) -> __m256i {
-        unsafe {
-            let dx = _mm256_sub_epi32(red, green);
-            let twice_dx = _mm256_slli_epi32::<1>(dx);
-            let yb = _mm256_sub_epi32(_mm256_add_epi32(red, green), _mm256_slli_epi32::<1>(blue));
-            _mm256_add_epi32(
-                _mm256_mullo_epi32(twice_dx, twice_dx),
-                _mm256_mullo_epi32(yb, yb),
-            )
-        }
+        let dx = _mm256_sub_epi32(red, green);
+        let twice_dx = _mm256_slli_epi32::<1>(dx);
+        let yb = _mm256_sub_epi32(_mm256_add_epi32(red, green), _mm256_slli_epi32::<1>(blue));
+        _mm256_add_epi32(
+            _mm256_mullo_epi32(twice_dx, twice_dx),
+            _mm256_mullo_epi32(yb, yb),
+        )
     }
 
     /// The graph's clipped chroma for eight pixels.
     ///
-    /// SAFETY: AVX2 is on for the whole crate wherever this module exists.
+    /// SAFETY: the CPU has AVX2.
     #[inline]
+    #[target_feature(enable = "avx2")]
     unsafe fn chroma8(squared: __m256i) -> __m256 {
-        unsafe {
-            // One correctly rounded square root and one correctly rounded
-            // division, which are the two operations the scalar path performs.
-            let value = _mm256_div_ps(
-                _mm256_sqrt_ps(_mm256_cvtepi32_ps(squared)),
-                _mm256_set1_ps(570.0),
-            );
-            _mm256_min_ps(value, _mm256_set1_ps(1.0))
-        }
+        // One correctly rounded square root and one correctly rounded
+        // division, which are the two operations the scalar path performs.
+        let value = _mm256_div_ps(
+            _mm256_sqrt_ps(_mm256_cvtepi32_ps(squared)),
+            _mm256_set1_ps(570.0),
+        );
+        _mm256_min_ps(value, _mm256_set1_ps(1.0))
     }
 
     /// Eight samples widened to eight `i32`.
     ///
-    /// SAFETY: eight bytes are readable at `pointer`.
+    /// SAFETY: AVX2, and eight bytes readable at `pointer`.
     #[inline]
+    #[target_feature(enable = "avx2")]
     unsafe fn load8(pointer: *const u8) -> __m256i {
         unsafe { _mm256_cvtepu8_epi32(_mm_loadl_epi64(pointer as *const __m128i)) }
     }
 
     /// Sixteen samples widened to sixteen `i32`.
     ///
-    /// SAFETY: sixteen bytes are readable at `pointer`, and the build has AVX-512.
-    #[cfg(target_feature = "avx512f")]
+    /// SAFETY: AVX-512F, and sixteen bytes readable at `pointer`.
     #[inline]
+    #[target_feature(enable = "avx512f")]
     unsafe fn load16(pointer: *const u8) -> __m512i {
         unsafe { _mm512_cvtepu8_epi32(_mm_loadu_si128(pointer as *const __m128i)) }
     }
 
     /// The graph's squared chroma for sixteen pixels.
     ///
-    /// SAFETY: AVX-512F and AVX-512BW are on for the whole crate wherever the
-    /// wide path is compiled.
-    #[cfg(target_feature = "avx512f")]
+    /// SAFETY: the CPU has AVX-512F.
     #[inline]
+    #[target_feature(enable = "avx512f")]
     unsafe fn squared16(red: __m512i, green: __m512i, blue: __m512i) -> __m512i {
-        unsafe {
-            let dx = _mm512_sub_epi32(red, green);
-            let twice_dx = _mm512_slli_epi32::<1>(dx);
-            let yb = _mm512_sub_epi32(_mm512_add_epi32(red, green), _mm512_slli_epi32::<1>(blue));
-            _mm512_add_epi32(
-                _mm512_mullo_epi32(twice_dx, twice_dx),
-                _mm512_mullo_epi32(yb, yb),
-            )
-        }
+        let dx = _mm512_sub_epi32(red, green);
+        let twice_dx = _mm512_slli_epi32::<1>(dx);
+        let yb = _mm512_sub_epi32(_mm512_add_epi32(red, green), _mm512_slli_epi32::<1>(blue));
+        _mm512_add_epi32(
+            _mm512_mullo_epi32(twice_dx, twice_dx),
+            _mm512_mullo_epi32(yb, yb),
+        )
     }
 
     /// The largest of the eight lanes.
     #[inline]
+    #[target_feature(enable = "avx2")]
     unsafe fn horizontal_max(value: __m256) -> f32 {
+        let half = _mm_max_ps(
+            _mm256_castps256_ps128(value),
+            _mm256_extractf128_ps::<1>(value),
+        );
+        let quarter = _mm_max_ps(half, _mm_movehl_ps(half, half));
+        let one = _mm_max_ss(quarter, _mm_shuffle_ps::<0b01>(quarter, quarter));
+        _mm_cvtss_f32(one)
+    }
+
+    /// Add eight pixels to the lane accumulators.
+    ///
+    /// A gray group contributes nothing: every chroma is +0.0, so the lane sums,
+    /// the squared sums and the maximum are unchanged by adding it.  A page of
+    /// paper and ink is mostly such groups, and this skips the square root and
+    /// the division for them without moving a single bit of the answer.
+    ///
+    /// SAFETY: the CPU has AVX2.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn step(
+        squared: __m256i,
+        sum: &mut __m256,
+        squared_sum: &mut __m256,
+        running_maximum: &mut __m256,
+    ) {
         unsafe {
-            let half = _mm_max_ps(
-                _mm256_castps256_ps128(value),
-                _mm256_extractf128_ps::<1>(value),
-            );
-            let quarter = _mm_max_ps(half, _mm_movehl_ps(half, half));
-            let one = _mm_max_ss(quarter, _mm_shuffle_ps::<0b01>(quarter, quarter));
-            _mm_cvtss_f32(one)
+            let all_gray =
+                _mm256_movemask_epi8(_mm256_cmpeq_epi32(squared, _mm256_setzero_si256())) == -1;
+            if all_gray {
+                return;
+            }
+            let value = chroma8(squared);
+            *sum = _mm256_add_ps(*sum, value);
+            // A product and then a sum: a fused multiply-add would round once.
+            *squared_sum = _mm256_add_ps(*squared_sum, _mm256_mul_ps(value, value));
+            *running_maximum = _mm256_max_ps(*running_maximum, value);
+        }
+    }
+
+    /// The sixteen-pixel loop, returning how many pixels it took.
+    ///
+    /// The widening of six bytes to i32 is three port-5 operations either way,
+    /// and halving their number per pixel is what AVX-512 buys here.  The two
+    /// halves are still the eight lanes, low then high, so the order of every
+    /// lane's additions is untouched.
+    ///
+    /// SAFETY: AVX-512F, and three slices of one length.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn accumulate_wide(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        sum: &mut __m256,
+        squared_sum: &mut __m256,
+        running_maximum: &mut __m256,
+    ) -> usize {
+        unsafe {
+            let mut index = 0usize;
+            while index + 16 <= reds.len() {
+                let squared = squared16(
+                    load16(reds.as_ptr().add(index)),
+                    load16(greens.as_ptr().add(index)),
+                    load16(blues.as_ptr().add(index)),
+                );
+                step(
+                    _mm512_castsi512_si256(squared),
+                    sum,
+                    squared_sum,
+                    running_maximum,
+                );
+                step(
+                    _mm512_extracti64x4_epi64::<1>(squared),
+                    sum,
+                    squared_sum,
+                    running_maximum,
+                );
+                index += 16;
+            }
+            index
         }
     }
 
@@ -558,6 +607,57 @@ mod x86 {
     ///
     /// SAFETY: `reds`, `greens` and `blues` are the same length.
     pub(super) unsafe fn accumulate_row(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        lanes: &mut [f32; REDUCTION_LANES],
+        squared_lanes: &mut [f32; REDUCTION_LANES],
+        maximum: &mut f32,
+    ) {
+        // SAFETY: each kernel runs only after its feature was detected.
+        unsafe {
+            if is_x86_feature_detected!("avx512f") {
+                accumulate_row_avx512(reds, greens, blues, lanes, squared_lanes, maximum)
+            } else if is_x86_feature_detected!("avx2") {
+                accumulate_row_avx2(reds, greens, blues, lanes, squared_lanes, maximum)
+            } else {
+                super::scalar::accumulate_row(reds, greens, blues, lanes, squared_lanes, maximum)
+            }
+        }
+    }
+
+    /// SAFETY: as [`accumulate_row`], with AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn accumulate_row_avx2(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        lanes: &mut [f32; REDUCTION_LANES],
+        squared_lanes: &mut [f32; REDUCTION_LANES],
+        maximum: &mut f32,
+    ) {
+        unsafe { accumulate::<false>(reds, greens, blues, lanes, squared_lanes, maximum) }
+    }
+
+    /// SAFETY: as [`accumulate_row`], with AVX-512F.
+    #[target_feature(enable = "avx512f")]
+    unsafe fn accumulate_row_avx512(
+        reds: &[u8],
+        greens: &[u8],
+        blues: &[u8],
+        lanes: &mut [f32; REDUCTION_LANES],
+        squared_lanes: &mut [f32; REDUCTION_LANES],
+        maximum: &mut f32,
+    ) {
+        unsafe { accumulate::<true>(reds, greens, blues, lanes, squared_lanes, maximum) }
+    }
+
+    /// The row walk, inlined into its callers so that it is compiled with their
+    /// CPU features.
+    ///
+    /// SAFETY: AVX2, AVX-512F when `AVX512`, and three slices of one length.
+    #[inline(always)]
+    unsafe fn accumulate<const AVX512: bool>(
         reds: &[u8],
         greens: &[u8],
         blues: &[u8],
@@ -575,58 +675,15 @@ mod x86 {
             let mut squared_sum = _mm256_loadu_ps(squared_lanes.as_ptr());
             // Chroma is never negative, so zero is a valid identity to start from.
             let mut running_maximum = _mm256_setzero_ps();
-            // A gray group contributes nothing: every chroma is +0.0, so the
-            // lane sums, the squared sums and the maximum are unchanged by
-            // adding it.  A page of paper and ink is mostly such groups, and
-            // this skips the square root and the division for them without
-            // moving a single bit of the answer.
-            #[inline]
-            unsafe fn step(
-                squared: __m256i,
-                sum: &mut __m256,
-                squared_sum: &mut __m256,
-                running_maximum: &mut __m256,
-            ) {
-                unsafe {
-                    let all_gray =
-                        _mm256_movemask_epi8(_mm256_cmpeq_epi32(squared, _mm256_setzero_si256()))
-                            == -1;
-                    if all_gray {
-                        return;
-                    }
-                    let value = chroma8(squared);
-                    *sum = _mm256_add_ps(*sum, value);
-                    // A product and then a sum: a fused multiply-add would round once.
-                    *squared_sum = _mm256_add_ps(*squared_sum, _mm256_mul_ps(value, value));
-                    *running_maximum = _mm256_max_ps(*running_maximum, value);
-                }
-            }
-
-            // Sixteen pixels at a time where AVX-512 exists: the widening of
-            // six bytes to i32 is three port-5 operations either way, and
-            // halving their number per pixel is what the wide build buys here.
-            // The two halves are still the eight lanes, low then high, so the
-            // order of every lane's additions is untouched.
-            #[cfg(target_feature = "avx512f")]
-            while index + 16 <= count {
-                let squared = squared16(
-                    load16(reds.as_ptr().add(index)),
-                    load16(greens.as_ptr().add(index)),
-                    load16(blues.as_ptr().add(index)),
-                );
-                step(
-                    _mm512_castsi512_si256(squared),
+            if AVX512 {
+                index = accumulate_wide(
+                    reds,
+                    greens,
+                    blues,
                     &mut sum,
                     &mut squared_sum,
                     &mut running_maximum,
                 );
-                step(
-                    _mm512_extracti64x4_epi64::<1>(squared),
-                    &mut sum,
-                    &mut squared_sum,
-                    &mut running_maximum,
-                );
-                index += 16;
             }
             while index + STEP <= count {
                 let squared = squared8(
@@ -696,7 +753,8 @@ mod x86 {
     /// Count one row's lookup hits, thirty-two pixels per spread test, from
     /// pixel `from` on.
     ///
-    /// SAFETY: `reds`, `greens` and `blues` are the same length.
+    /// SAFETY: AVX2, and `reds`, `greens` and `blues` are the same length.
+    #[target_feature(enable = "avx2")]
     unsafe fn row_hits_from(
         reds: &[u8],
         greens: &[u8],
@@ -743,7 +801,7 @@ mod x86 {
     /// Count one row's lookup hits with the AVX2 spread test.
     ///
     /// SAFETY: `reds`, `greens` and `blues` are the same length.
-    #[cfg_attr(target_feature = "avx512bw", allow(dead_code))]
+    #[target_feature(enable = "avx2")]
     pub(super) unsafe fn row_hits_avx2(
         reds: &[u8],
         greens: &[u8],
@@ -758,8 +816,8 @@ mod x86 {
     /// pixels per compare, answered as a bit mask.
     ///
     /// SAFETY: `reds`, `greens` and `blues` are the same length.
-    #[cfg(target_feature = "avx512bw")]
-    pub(super) unsafe fn row_hits_avx512(
+    #[target_feature(enable = "avx512bw")]
+    unsafe fn row_hits_avx512(
         reds: &[u8],
         greens: &[u8],
         blues: &[u8],
@@ -791,7 +849,7 @@ mod x86 {
         }
     }
 
-    /// Count one row's lookup hits with the widest test this build has.
+    /// Count one row's lookup hits with the widest test this CPU has.
     ///
     /// SAFETY: `reds`, `greens` and `blues` are the same length.
     #[inline]
@@ -802,13 +860,15 @@ mod x86 {
         lookup: &LookupTable,
         threshold: u16,
     ) -> u32 {
-        #[cfg(target_feature = "avx512bw")]
+        // SAFETY: each kernel runs only after its feature was detected.
         unsafe {
-            row_hits_avx512(reds, greens, blues, lookup, threshold)
-        }
-        #[cfg(not(target_feature = "avx512bw"))]
-        unsafe {
-            row_hits_avx2(reds, greens, blues, lookup, threshold)
+            if is_x86_feature_detected!("avx512bw") {
+                row_hits_avx512(reds, greens, blues, lookup, threshold)
+            } else if is_x86_feature_detected!("avx2") {
+                row_hits_avx2(reds, greens, blues, lookup, threshold)
+            } else {
+                super::scalar::row_hits(reds, greens, blues, lookup, threshold)
+            }
         }
     }
 }
@@ -936,10 +996,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn vector_lanes_of(
         row: &[u8],
         greens: &[u8],
@@ -950,8 +1007,8 @@ mod tests {
         let mut lanes = [0.0f32; REDUCTION_LANES];
         let mut squared_lanes = [0.0f32; REDUCTION_LANES];
         let mut maximum = 0.0f32;
-        // SAFETY: NEON is part of the aarch64 baseline, and AVX2 is on for the
-        // whole crate wherever the x86 module is compiled.
+        // SAFETY: NEON is part of the aarch64 baseline, and the x86 module
+        // detects what its kernels need.
         unsafe {
             vector::accumulate_row(
                 row,
@@ -966,25 +1023,39 @@ mod tests {
         (lanes, squared_lanes, maximum, hits)
     }
 
-    /// The AVX2 spread test, which an AVX-512 build does not otherwise run.
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    fn avx2_hits_of(
+    /// The AVX2 kernels, which the dispatcher skips on an AVX-512 host.
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_lanes_of(
         row: &[u8],
         greens: &[u8],
         blues: &[u8],
         lookup: &LookupTable,
         threshold: u16,
-    ) -> u32 {
-        // SAFETY: AVX2 is on for the whole crate wherever the x86 module exists.
-        unsafe { x86::row_hits_avx2(row, greens, blues, lookup, threshold) }
+    ) -> Option<([f32; REDUCTION_LANES], [f32; REDUCTION_LANES], f32, u32)> {
+        if !is_x86_feature_detected!("avx2") {
+            return None;
+        }
+        let mut lanes = [0.0f32; REDUCTION_LANES];
+        let mut squared_lanes = [0.0f32; REDUCTION_LANES];
+        let mut maximum = 0.0f32;
+        // SAFETY: AVX2 was detected and the rows are one length.
+        let hits = unsafe {
+            x86::accumulate_row_avx2(
+                row,
+                greens,
+                blues,
+                &mut lanes,
+                &mut squared_lanes,
+                &mut maximum,
+            );
+            x86::row_hits_avx2(row, greens, blues, lookup, threshold)
+        };
+        Some((lanes, squared_lanes, maximum, hits))
     }
 
     /// The vector kernels have to reproduce the scalar ones bit for bit, on
     /// every row shape and every tail length.
-    #[cfg(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[test]
     fn the_vector_kernels_match_the_scalar_ones_bit_for_bit() {
         let tables = [sparse_lookup(), dense_lookup()];
@@ -1025,12 +1096,15 @@ mod tests {
                             vector_hits, hits,
                             "hits in a {length} pixel row of kind {kind} at threshold {threshold}"
                         );
-                        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-                        assert_eq!(
-                            avx2_hits_of(&reds, &greens, &blues, lookup, threshold),
-                            hits,
-                            "AVX2 hits in a {length} pixel row of kind {kind} at threshold {threshold}"
-                        );
+                        #[cfg(target_arch = "x86_64")]
+                        if let Some(avx2) = avx2_lanes_of(&reds, &greens, &blues, lookup, threshold)
+                        {
+                            assert_eq!(
+                                avx2,
+                                (lanes, squared, maximum, hits),
+                                "AVX2 on a {length} pixel row of kind {kind} at threshold {threshold}"
+                            );
+                        }
                     }
                 }
             }

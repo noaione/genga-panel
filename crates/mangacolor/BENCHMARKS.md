@@ -56,16 +56,10 @@ numbers include work the old ones did not).
 
 OGSOX on the same canvases is 1.6–2.1 ms (512² tiling, five attention heads).
 
-The per-pixel SIMD kernels are selected at compile time, as in
-`vs-mangacolor`: on aarch64 NEON is part of the baseline, while on x86-64 the
-AVX2/AVX-512 kernels exist only when the build enables those target features.
-The Windows x64 release and artifact builds pass `-C target-feature=+avx2` (with
-`+crt-static`), so those binaries use the AVX2 kernels and require an AVX2 CPU
-(2013+).  AVX-512 is deliberately not enabled: consumer CPUs since Alder Lake
-ship without it.  The Linux x64 build keeps the baseline and therefore takes the
-scalar kernels; the same flag there enables them.  Runtime CPU dispatch would
-give x86 the vector paths without raising the baseline.
-
+On aarch64 the SIMD kernels use NEON, which is part of the baseline. On x86-64
+they are selected at run time: AVX-512 where the CPU has it, otherwise AVX2,
+otherwise scalar.  Release wheels need no extra target features. The tables
+above were not measured on x86-64.
 
 ## Tests
 

@@ -18,6 +18,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Breaking:** the project is now `goresan`. Install `goresan` and import
   `goresan` in place of `genga-panel` and `genga_panel`. `spreads.load_features`
   still reads feature caches written by `genga-panel`.
+- Color detection on x86-64 now uses AVX2 or AVX-512 when the CPU supports
+  them, selected at run time. Earlier builds always ran the scalar code.
 
 ## [0.0.1] - 2026-12-07
 

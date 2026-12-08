@@ -21,13 +21,7 @@
 ///
 /// On a target with a vector kernel this is kept for the differential test and
 /// otherwise unused.
-#[cfg_attr(
-    any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), allow(dead_code))]
 mod scalar {
     /// `out[row] = sum_c w[c * rows + row] * x[c] + bias[row]`.
     ///
@@ -129,29 +123,23 @@ mod neon {
     }
 }
 
-/// The x86-64 kernel, compiled in only where the build was told the CPU level.
+/// The x86-64 kernels, selected at run time.
 ///
-/// AVX2 covers eight output neurons per vector and an AVX-512 build sixteen;
-/// both keep one neuron a lane.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+/// AVX2 covers eight output neurons per vector and AVX-512 sixteen; both keep
+/// one neuron a lane.
+#[cfg(target_arch = "x86_64")]
 mod x86 {
     use std::arch::x86_64::*;
 
-    /// How many output neurons one vector of accumulators covers.
-    #[cfg(target_feature = "avx512f")]
-    const LANES: usize = 16;
-    #[cfg(not(target_feature = "avx512f"))]
-    const LANES: usize = 8;
-
-    /// One group of [`LANES`] outputs, accumulated together.
+    /// One group of eight outputs, accumulated together.
     ///
     /// # Safety
     ///
-    /// `row + LANES <= rows`, the slices hold what their lengths say, and `w` is
-    /// `(cols, rows)`.
-    #[cfg(not(target_feature = "avx512f"))]
+    /// The CPU has AVX2, `row + 8 <= rows`, the slices hold what their lengths
+    /// say, and `w` is `(cols, rows)`.
     #[inline]
-    unsafe fn group(
+    #[target_feature(enable = "avx2")]
+    unsafe fn group_avx2(
         x: &[f32],
         w: &[f32],
         rows: usize,
@@ -167,11 +155,9 @@ mod x86 {
                 let value = _mm256_broadcast_ss(x.get_unchecked(column));
                 accumulator = _mm256_add_ps(accumulator, _mm256_mul_ps(weights, value));
             }
-            let mut sums = [0.0f32; LANES];
+            let mut sums = [0.0f32; 8];
             _mm256_storeu_ps(sums.as_mut_ptr(), accumulator);
-            for (offset, (&sum, &bias_value)) in
-                sums.iter().zip(&bias[row..row + LANES]).enumerate()
-            {
+            for (offset, (&sum, &bias_value)) in sums.iter().zip(&bias[row..row + 8]).enumerate() {
                 *out.get_unchecked_mut(row + offset) = sum + bias_value;
             }
         }
@@ -181,10 +167,10 @@ mod x86 {
     ///
     /// # Safety
     ///
-    /// As above.
-    #[cfg(target_feature = "avx512f")]
+    /// As above, with AVX-512F and `row + 16 <= rows`.
     #[inline]
-    unsafe fn group(
+    #[target_feature(enable = "avx512f")]
+    unsafe fn group_avx512(
         x: &[f32],
         w: &[f32],
         rows: usize,
@@ -200,37 +186,30 @@ mod x86 {
                 let value = _mm512_set1_ps(*x.get_unchecked(column));
                 accumulator = _mm512_add_ps(accumulator, _mm512_mul_ps(weights, value));
             }
-            let mut sums = [0.0f32; LANES];
+            let mut sums = [0.0f32; 16];
             _mm512_storeu_ps(sums.as_mut_ptr(), accumulator);
-            for (offset, (&sum, &bias_value)) in
-                sums.iter().zip(&bias[row..row + LANES]).enumerate()
-            {
+            for (offset, (&sum, &bias_value)) in sums.iter().zip(&bias[row..row + 16]).enumerate() {
                 *out.get_unchecked_mut(row + offset) = sum + bias_value;
             }
         }
     }
 
-    /// The row walk; see the module documentation.
+    /// The outputs no whole group covers, from `row` on.
     ///
     /// # Safety
     ///
-    /// The slices hold `rows`, `rows * cols`, `rows` and `rows` values
-    /// respectively, and the build was told the CPU level the module compiles
-    /// for.
-    pub(super) unsafe fn dense_transposed(
+    /// The slices hold `rows`, `rows * cols`, `rows` and `rows` values.
+    #[inline]
+    unsafe fn tail(
         x: &[f32],
         w: &[f32],
         rows: usize,
         cols: usize,
         bias: &[f32],
         out: &mut [f32],
+        mut row: usize,
     ) {
         unsafe {
-            let mut row = 0usize;
-            while row + LANES <= rows {
-                group(x, w, rows, cols, bias, out, row);
-                row += LANES;
-            }
             while row < rows {
                 let mut accumulator = 0.0f32;
                 for column in 0..cols {
@@ -241,11 +220,81 @@ mod x86 {
             }
         }
     }
+
+    /// # Safety
+    ///
+    /// As [`dense_transposed`], with AVX2.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn dense_transposed_avx2(
+        x: &[f32],
+        w: &[f32],
+        rows: usize,
+        cols: usize,
+        bias: &[f32],
+        out: &mut [f32],
+    ) {
+        unsafe {
+            let mut row = 0usize;
+            while row + 8 <= rows {
+                group_avx2(x, w, rows, cols, bias, out, row);
+                row += 8;
+            }
+            tail(x, w, rows, cols, bias, out, row);
+        }
+    }
+
+    /// # Safety
+    ///
+    /// As [`dense_transposed`], with AVX-512F.
+    #[target_feature(enable = "avx512f")]
+    unsafe fn dense_transposed_avx512(
+        x: &[f32],
+        w: &[f32],
+        rows: usize,
+        cols: usize,
+        bias: &[f32],
+        out: &mut [f32],
+    ) {
+        unsafe {
+            let mut row = 0usize;
+            while row + 16 <= rows {
+                group_avx512(x, w, rows, cols, bias, out, row);
+                row += 16;
+            }
+            tail(x, w, rows, cols, bias, out, row);
+        }
+    }
+
+    /// The widest row walk this CPU has; see the module documentation.
+    ///
+    /// # Safety
+    ///
+    /// The slices hold `rows`, `rows * cols`, `rows` and `rows` values
+    /// respectively.
+    pub(super) unsafe fn dense_transposed(
+        x: &[f32],
+        w: &[f32],
+        rows: usize,
+        cols: usize,
+        bias: &[f32],
+        out: &mut [f32],
+    ) {
+        // SAFETY: each kernel runs only after its feature was detected.
+        unsafe {
+            if is_x86_feature_detected!("avx512f") {
+                dense_transposed_avx512(x, w, rows, cols, bias, out)
+            } else if is_x86_feature_detected!("avx2") {
+                dense_transposed_avx2(x, w, rows, cols, bias, out)
+            } else {
+                super::scalar::dense_transposed(x, w, rows, cols, bias, out)
+            }
+        }
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
 use neon as vector;
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(target_arch = "x86_64")]
 use x86 as vector;
 
 /// Run [`super::dense_transposed`] on whatever kernel this build has.
@@ -262,29 +311,17 @@ pub(super) unsafe fn dense_transposed(
     bias: &[f32],
     out: &mut [f32],
 ) {
-    #[cfg(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    ))]
-    // SAFETY: the caller checked the geometry and the build is the CPU level the
-    // `vector` module was compiled for.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    // SAFETY: the caller checked the geometry, NEON is part of the aarch64
+    // baseline and the x86 module detects what its kernels need.
     unsafe {
         vector::dense_transposed(x, w, rows, cols, bias, out)
     }
-    #[cfg(not(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    )))]
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     scalar::dense_transposed(x, w, rows, cols, bias, out)
 }
 
-#[cfg(all(
-    test,
-    any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
-    )
-))]
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod tests {
     use super::*;
 
@@ -338,6 +375,24 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_avx2_kernel_matches_the_scalar_one_bit_for_bit() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for rows in [0usize, 7, 8, 9, 17, 33, 513] {
+            let (x, w, bias) = inputs(rows, 9, 0x9e37_79b9_7f4a_7c15);
+            let mut want = vec![0.0f32; rows];
+            let mut got = vec![0.0f32; rows];
+            scalar::dense_transposed(&x, &w, rows, 9, &bias, &mut want);
+            // SAFETY: AVX2 was detected and the slices are the sizes built above.
+            unsafe { x86::dense_transposed_avx2(&x, &w, rows, 9, &bias, &mut got) };
+            let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got), bits(&want), "{rows} rows");
         }
     }
 
