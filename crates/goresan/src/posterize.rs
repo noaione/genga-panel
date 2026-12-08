@@ -4,6 +4,7 @@ use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::frame::{Frame, max_sample};
+use crate::gambaran;
 #[cfg(feature = "vulkan")]
 use crate::gpu::GpuFrame;
 use crate::gray_shades::GrayShades;
@@ -80,6 +81,12 @@ fn apply_posterize<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     if method > 1 {
         return Err(PyValueError::new_err("posterize method must be 0 or 1"));
+    }
+    if let Some(page) = gambaran::float_image(image)? {
+        gambaran::check_depth(&page, bit_depth)?;
+        let page16 = gambaran::to_integer(&page)?;
+        let result = apply_posterize(&page16, bits, method, shades, None)?;
+        return gambaran::to_float(&result, &page);
     }
     let py = image.py();
     #[cfg(feature = "vulkan")]

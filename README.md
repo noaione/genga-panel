@@ -149,8 +149,8 @@ sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
 `gambaran` is not installed as a dependency of `goresan`, but if you use it,
 you can pass a `gambaran.Image` directly wherever a buffer is accepted. Its bit
 depth is read from the image, and filters return a copy of it with the filtered
-samples, keeping its mode, bit depth, subsampling, and metadata. This needs a
-`gambaran` with `Image.with_planes`.
+samples and the same metadata. This needs a `gambaran` with
+`Image.with_planes`.
 
 ```python
 import gambaran
@@ -161,13 +161,31 @@ stats = peaks.analyze(page)
 leveled = levels.apply(page, stats=stats, auto_gamma=True)  # returns a gambaran.Image
 ```
 
-- Palette (`P`), `CMYK`, `Lab`, and `XYZ` images are refused; call `convert()`
-  first.
-- `levels` and `posterize` map the U and V planes of a `YUV` image along with
-  Y, which can tint it. Use `convert("L")` first for a gray page.
-- `YUVA` images work with `peaks` and `gray_shades` only.
-- `Device.download()` also returns a `gambaran.Image` when given a `GpuFrame`
-  uploaded from one.
+Every mode works with every operation:
+
+| Image | `levels`, `posterize`, `deblur` | `peaks`, `gray_shades` |
+| --- | --- | --- |
+| `L`, `RGB` | Filtered as they are | Luma |
+| `LA`, `RGBA` | Colour is filtered, alpha is kept | Alpha is ignored |
+| `P`, `CMYK`, `LAB`, `XYZ` | Converted first; **the result is RGB(A)** | Of the converted image |
+| `YUV`, `YUVA` | Only Y changes; chroma and alpha are kept | Y plane |
+| Float (`F`, 32-bit) | The result stays float | At 16 bits |
+
+- `CMYK`, `LAB`, and `XYZ` are converted to sRGB with their ICC profile. Without
+  one, `CMYK` uses `gambaran`'s plain formula, `LAB` is read as D50 Lab, and
+  `XYZ` is refused.
+- Limited-range YUV, as lossy WebP decodes, is converted to full range first, and
+  the result is full range.
+- `levels` with fixed endpoints and `deblur` run on float samples. `posterize`
+  and `levels` with `stats` run at 16 bits, which clips values outside 0 to 1.
+- `spreads` and color detection convert any image to 8 bits themselves. Spread
+  detection lays alpha over white; color detection ignores it. Float samples are
+  not gamma encoded for them.
+
+`Device.upload()` takes the same images and `Device.download()` returns one. The
+GPU's own format limits still apply: a float frame only supports `deblur`, and
+color detection needs an 8-bit RGB frame. In those cases pass the image itself,
+or upload `page.convert(bit_depth=16)`.
 
 ## Vulkan acceleration
 

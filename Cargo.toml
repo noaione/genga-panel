@@ -27,7 +27,6 @@ pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 # Image manipulation
 nimages = { git = "https://github.com/noaione/vs-nimages", rev = "bcb615987fed0dd48ad9b771fa097b4332d6af6d" }
 ash = "0.38"
-gambaran-dasar = { git = "https://github.com/noaione/gambaran-python", rev = "90d7398179f3aa0d4e57968fd0c3ba80149acfcd", features = ["python"] }
 
 # Color model packs
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }

@@ -231,8 +231,13 @@ impl GpuFrame {
                 "Vulkan filters require Gray, RGB or YUV",
             ));
         }
-        let inputs: Vec<_> = self
-            .planes
+        // As on the CPU, a gambaran YUV image has only its luma mapped.
+        let mapped = if self.source.is_some() {
+            1
+        } else {
+            self.planes.len()
+        };
+        let inputs: Vec<_> = self.planes[..mapped]
             .iter()
             .map(|plane| plane.storage.as_ref())
             .collect();
@@ -240,15 +245,10 @@ impl GpuFrame {
             .device
             .map(&inputs, &table.words())
             .map_err(to_py_err)?;
-        let planes = self
-            .planes
-            .iter()
-            .zip(outputs)
-            .map(|(plane, storage)| GpuPlane {
-                shape: plane.shape,
-                storage: Arc::new(storage),
-            })
-            .collect();
+        let mut planes = self.planes.clone();
+        for (plane, storage) in planes.iter_mut().zip(outputs) {
+            plane.storage = Arc::new(storage);
+        }
         Ok(Self {
             device: self.device.clone(),
             bit_depth: self.bit_depth,

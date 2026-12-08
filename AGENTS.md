@@ -14,6 +14,9 @@
   The dependency revision is pinned in the workspace manifest.
 - Work on decoded buffers. Keep image decoding and file handling in callers
   and keep the workspace free of the `image` crate.
+- `gambaran.Image` inputs are handled in `crates/goresan/src/gambaran.rs`
+  without a build or install dependency. Convert unsupported modes through
+  gambaran. Unlike plane tuples, a YUV image has only its luma mapped.
 - Use the workspace `thiserror` dependency for Rust error types maintained
   here. Preserve public variants and messages when refactoring. Handle errors
   from the pinned `nimages` crate at the binding boundary.

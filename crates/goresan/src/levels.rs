@@ -3,6 +3,7 @@ use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::frame::{Frame, Samples, max_sample};
+use crate::gambaran;
 #[cfg(feature = "vulkan")]
 use crate::gpu::GpuFrame;
 use crate::lut::LookupTable;
@@ -109,6 +110,22 @@ fn apply_levels<'py>(
     auto_gamma: bool,
     stats: Option<PyRef<'py, PeakStats>>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    // Peaks of a float image are measured at 16 bits, so apply them there.
+    if stats.is_some()
+        && let Some(page) = gambaran::float_image(image)?
+    {
+        gambaran::check_depth(&page, bit_depth)?;
+        let result = apply_levels(
+            &gambaran::to_integer(&page)?,
+            None,
+            endpoints,
+            gamma,
+            peak_offset,
+            auto_gamma,
+            stats,
+        )?;
+        return gambaran::to_float(&result, &page);
+    }
     let stats = stats.map(|stats| *stats);
     let (black, white) = endpoints;
     if stats.is_some() && (black.is_some() || white.is_some()) {

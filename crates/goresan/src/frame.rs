@@ -47,7 +47,53 @@ pub(crate) struct Plane {
     pub(crate) samples: Samples,
 }
 
+/// A packed image's colour samples, without the alpha that ends each pixel.
+fn without_alpha<T: Copy>(samples: &[T], channels: usize) -> Vec<T> {
+    samples
+        .chunks_exact(channels)
+        .flat_map(|pixel| &pixel[..channels - 1])
+        .copied()
+        .collect()
+}
+
+fn replace_colour<T: Copy>(samples: &mut [T], colour: &[T], channels: usize) {
+    for (pixel, colour) in samples
+        .chunks_exact_mut(channels)
+        .zip(colour.chunks_exact(channels - 1))
+    {
+        pixel[..channels - 1].copy_from_slice(colour);
+    }
+}
+
+/// Put filtered colour samples back beside the alpha of a gray or RGB image.
+pub(crate) fn restore_alpha<'py>(
+    image: &Bound<'py, PyAny>,
+    colour: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let depth = gambaran::depth(image)?;
+    let (mut full, _) = Plane::read(image, &[2, 4], depth, true)?;
+    let (colour, _) = Plane::read(colour, &[1, 3], depth, true)?;
+    let channels = full.shape.channels();
+    match (&mut full.samples, &colour.samples) {
+        (Samples::U8(full), Samples::U8(colour)) => replace_colour(full, colour, channels),
+        (Samples::U16(full), Samples::U16(colour)) => replace_colour(full, colour, channels),
+        (Samples::F32(full), Samples::F32(colour)) => replace_colour(full, colour, channels),
+        _ => return Err(PyTypeError::new_err("alpha and colour samples differ")),
+    }
+    full.into_python(image.py())
+}
+
 impl Plane {
+    fn drop_alpha(&mut self) {
+        let channels = self.shape.channels();
+        match &mut self.samples {
+            Samples::U8(samples) => *samples = without_alpha(samples, channels),
+            Samples::U16(samples) => *samples = without_alpha(samples, channels),
+            Samples::F32(samples) => *samples = without_alpha(samples, channels),
+        }
+        self.shape = self.shape.without_alpha();
+    }
+
     fn read(
         object: &Bound<'_, PyAny>,
         channels: &[usize],
@@ -141,11 +187,9 @@ impl Frame {
         allow_float: bool,
         packed_channels: &[usize],
     ) -> PyResult<Self> {
-        let (samples, bit_depth, source) = match gambaran::input(image, bit_depth)? {
-            Some((samples, depth)) => (samples, depth, Some(image.clone().unbind())),
-            None => (image.clone(), bit_depth, None),
-        };
-        let image = &samples;
+        if gambaran::is_image(image)? {
+            return Self::read_image(image, bit_depth, allow_float);
+        }
         let (planes, format) = if let Ok(tuple) = image.cast::<PyTuple>() {
             let (y, u, v): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
                 tuple.extract()?;
@@ -173,8 +217,44 @@ impl Frame {
         Ok(Self {
             planes,
             format,
-            source,
+            source: None,
         })
+    }
+
+    /// Read a gambaran image, keeping what is needed to return one.
+    fn read_image(
+        image: &Bound<'_, PyAny>,
+        bit_depth: Option<u8>,
+        allow_float: bool,
+    ) -> PyResult<Self> {
+        gambaran::check_depth(image, bit_depth)?;
+        let image = gambaran::colour(image)?;
+        let depth = gambaran::depth(&image)?;
+        let mode = gambaran::mode(&image)?;
+        let mut frame = if mode.starts_with("YUV") {
+            let planes = image.getattr("planes")?;
+            let colour = PyTuple::new(
+                image.py(),
+                [
+                    planes.get_item(0)?,
+                    planes.get_item(1)?,
+                    planes.get_item(2)?,
+                ],
+            )?;
+            Self::read(colour.as_any(), depth, allow_float)?
+        } else {
+            let (mut plane, format) = Plane::read(&image, &[1, 2, 3, 4], depth, allow_float)?;
+            if matches!(mode.as_str(), "LA" | "RGBA") {
+                plane.drop_alpha();
+            }
+            Self {
+                planes: Planes::Packed(plane),
+                format,
+                source: None,
+            }
+        };
+        frame.source = Some(image.unbind());
+        Ok(frame)
     }
 
     pub(crate) fn is_yuv(&self) -> bool {
@@ -192,6 +272,14 @@ impl Frame {
             Planes::Packed(plane) => slice::from_mut(plane),
             Planes::Yuv(planes) => planes,
         }
+    }
+
+    /// The planes a lookup table applies to. Mapping the chroma of an image would
+    /// tint it, so only its luma is mapped; plane tuples map every plane.
+    fn mapped_planes(&mut self) -> &mut [Plane] {
+        let luma_only = self.source.is_some();
+        let planes = self.planes_mut();
+        if luma_only { &mut planes[..1] } else { planes }
     }
 
     #[cfg(feature = "vulkan")]
@@ -252,7 +340,7 @@ impl Frame {
     }
 
     pub(crate) fn map_u8(&mut self, table: &[u8; 256]) {
-        for plane in self.planes_mut() {
+        for plane in self.mapped_planes() {
             if let Samples::U8(samples) = &mut plane.samples {
                 for sample in samples {
                     *sample = table[usize::from(*sample)];
@@ -263,7 +351,7 @@ impl Frame {
 
     pub(crate) fn map_u16(&mut self, table: &[u16]) {
         let max = table.len() - 1;
-        for plane in self.planes_mut() {
+        for plane in self.mapped_planes() {
             if let Samples::U16(samples) = &mut plane.samples {
                 for sample in samples {
                     *sample = table[usize::from(*sample).min(max)];
@@ -288,17 +376,18 @@ impl HistogramInput {
             frame.get().integer_depth()?;
             return Ok(Self::Gpu(frame.clone().unbind()));
         }
-        // Analysis only reads luma, so a YUV image needs no conversion.
-        if gambaran::is_image(image)?
-            && image
-                .getattr("mode")?
-                .extract::<String>()?
-                .starts_with("YUV")
-        {
-            let depth = image.getattr("bit_depth")?.extract()?;
-            let depth = gambaran::bit_depth(Some(depth), bit_depth)?;
-            let luma = image.getattr("planes")?.get_item(0)?;
-            return Frame::read(&luma, depth, false).map(Self::Cpu);
+        if gambaran::is_image(image)? {
+            gambaran::check_depth(image, bit_depth)?;
+            let mut page = gambaran::colour(image)?;
+            // Analysis only reads luma, so the chroma planes are left alone.
+            if gambaran::mode(&page)?.starts_with("YUV") {
+                let luma = page.getattr("planes")?.get_item(0)?;
+                return Frame::read(&luma, gambaran::depth(&page)?, false).map(Self::Cpu);
+            }
+            if gambaran::depth(&page)?.is_none() {
+                page = gambaran::to_integer(&page)?;
+            }
+            return Frame::read(&page, None, false).map(Self::Cpu);
         }
         Frame::read(image, bit_depth, false).map(Self::Cpu)
     }
