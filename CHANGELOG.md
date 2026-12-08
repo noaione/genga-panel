@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-08
+
 ### Added
 
 - Pass `gambaran.Image` objects directly, in any mode. Filters and Vulkan
