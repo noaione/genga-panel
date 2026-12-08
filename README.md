@@ -15,9 +15,10 @@ supports Vulkan compute acceleration.
 
 > **serik.at image toolkit**
 >
-> This project is part of the `serik.at image toolkit` alongside:
-> - [gambaran](https://github.com/noaione/gambaran-python)
-> - [lukisan](https://github.com/noaione/lukisan-python)
+> part of the `serik.at image toolkit`:
+> - [gambaran](https://github.com/noaione/gambaran-python) — image decoding, conversion, resizing, colour management, and HDR mapping
+> - [goresan](https://github.com/noaione/goresan-python) *(this project)* — manga page analysis, filtering, and optional Vulkan acceleration
+> - [lukisan](https://github.com/noaione/lukisan-python) — still-image encoding, optimization, and SSIMULACRA2 scoring
 
 ## Installation
 
