@@ -14,7 +14,7 @@ license-files = [
     "LICENSE",
     "licenses/*",
 ]
-keywords = ["jpegli", "jxl", "jixel", "encoder"]
+keywords = ["image", "color-detection", "spreads-detection", "image-manipulation", "image-analyzer"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
