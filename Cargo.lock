@@ -477,9 +477,9 @@ dependencies = [
 
 [[package]]
 name = "pxdct"
-version = "0.3.7"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb051a3f68a1e65234369a203bd3722308997328c9a140cdf59c0ccf48b27fa0"
+checksum = "6f843d657ac0ba6413b87995c656f503c6493f59942a15920fd47830da788708"
 dependencies = [
  "num-complex",
  "num-integer",
