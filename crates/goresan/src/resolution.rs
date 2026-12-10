@@ -105,7 +105,7 @@ fn detect_with<T: Algorithm + Copy + Sync>(
 
 /// Find the source size an upscaled page was resized from.
 #[pyfunction(signature = (image, *, bit_depth=None, method="sign", range=12, threshold=None, threads=0))]
-fn detect(
+fn detect_resolution(
     image: &Bound<'_, PyAny>,
     bit_depth: Option<u8>,
     method: &str,
@@ -126,5 +126,5 @@ fn detect(
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Resolution>()?;
     module.add_class::<Detection>()?;
-    module.add_function(wrap_pyfunction!(detect, module)?)
+    module.add_function(wrap_pyfunction!(detect_resolution, module)?)
 }
