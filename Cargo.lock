@@ -389,7 +389,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "nimages"
 version = "0.4.0"
-source = "git+https://github.com/noaione/vs-nimages?rev=bcb615987fed0dd48ad9b771fa097b4332d6af6d#bcb615987fed0dd48ad9b771fa097b4332d6af6d"
+source = "git+https://github.com/noaione/vs-nimages?rev=3072f84622d107d3725791341414f1473cd363b9#3072f84622d107d3725791341414f1473cd363b9"
 
 [[package]]
 name = "novtb"

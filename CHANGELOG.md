@@ -13,6 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   objects. Choose the scoring with `unsize.Method`: `sign` (default) or
   `magnitude`.
 
+### Changed
+
+- Leveling code now use BT.709 weights for RGB images, which should be more
+  accurate for most images.
+
 ## [0.0.2] - 2026-12-08
 
 ### Added

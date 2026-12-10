@@ -26,7 +26,7 @@ thiserror = "2"
 pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 
 # Image manipulation
-nimages = { git = "https://github.com/noaione/vs-nimages", rev = "bcb615987fed0dd48ad9b771fa097b4332d6af6d" }
+nimages = { git = "https://github.com/noaione/vs-nimages", rev = "3072f84622d107d3725791341414f1473cd363b9" }
 ash = "0.38"
 
 # Resolution detection
