@@ -1,0 +1,16 @@
+[package]
+name = "unsize"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+keywords = ["image", "resolution", "upscale", "dct"]
+categories.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Detect the original resolution of an upscaled grayscale image"
+
+[dependencies]
+thiserror.workspace = true
+pxdct.workspace = true
+fast_transpose.workspace = true

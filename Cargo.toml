@@ -5,6 +5,7 @@ members = [
     "crates/goresan-vulkan",
     "crates/mangaspreads",
     "crates/mangacolor",
+    "crates/unsize",
 ]
 
 [workspace.package]
@@ -27,6 +28,10 @@ pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 # Image manipulation
 nimages = { git = "https://github.com/noaione/vs-nimages", rev = "bcb615987fed0dd48ad9b771fa097b4332d6af6d" }
 ash = "0.38"
+
+# Resolution detection
+pxdct = "0.3.7"
+fast_transpose = "0.2.8"
 
 # Color model packs
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }

@@ -13,6 +13,7 @@ caller.
 - `crates/mangaspreads`: spread detection.
 - `crates/mangacolor`: the OGSOV and OGSOX classifiers. `MODELS.md` describes the
   `.mclrpack` files, which are never shipped in wheels.
+- `crates/unsize`: resolution detection
 - `nimages`: the filter algorithms, a git dependency pinned to one commit.
 - references: `../mangaspreads` for the original spread API and tests,
   `../vs-nimages` for filter behaviour and golden fixtures, `../vs-mangacolor`
