@@ -62,6 +62,7 @@ maturin build --release --locked --features vulkan \
 | `goresan.levels` | Adjust black point, white point, and gamma |
 | `goresan.posterize` | Reduce tonal levels (`EVENLY_SPACED` or `LLOYD_MAX`) |
 | `goresan.deblur` | Restore sharpness via deconvolution or edge-masked sharpening |
+| `goresan.unsize` | Find the size an upscaled page was resized from |
 | `goresan.gpu` | Manage Vulkan devices and device-resident frames |
 
 ## Spread detection
@@ -144,6 +145,36 @@ sharp = deblur.apply(leveled, method=deblur.Method.EDGE_SHARPEN)
   `posterize.Method.LLOYD_MAX` to fit levels to the input histogram.
 - **Deblurring**: Choose `deblur.Method.DECONVOLUTION` (default strength
   `0.65`) or `deblur.Method.EDGE_SHARPEN` (default strength `0.85`).
+
+## Resolution detection
+
+```python
+from goresan import unsize
+
+found = unsize.detect(page)
+best = found.widths[0], found.heights[0]
+for result in found.widths:
+    print(result.size, result.confidence)
+```
+
+`unsize.detect` takes a 2D DCT of the page and scores the spectrum around each
+candidate size, which is where resampling leaves a mirror. Each axis gets its
+candidates in confidence order, and the page's own size comes last with a
+confidence of `-1`. A page that was not upscaled has no candidate above the
+threshold, so only its own size is listed.
+
+- **Options**: `method` (`unsize.Method.SIGN`, the default, or
+  `unsize.Method.MAGNITUDE`, or either name) picks how candidates are scored.
+  `sign` counts flipped signs; `magnitude` also requires the flipped pair to
+  have similar magnitudes. `range` (default `12`) is how many neighboring
+  coefficients are compared on each side. `threshold` drops weaker candidates
+  and defaults to the method's own (`0.55` for `sign`, `0.40` for
+  `magnitude`). `threads` (default `0`, all cores) caps the worker threads.
+- **Input**: the formats under [Supported buffer formats](#supported-buffer-formats),
+  including `float32`. RGB pages are reduced to luma.
+- **Accuracy**: it works best on pages close to the source. Compression,
+  filtering and neural upscalers hide the resampling. If a page may have been
+  resized in linear light, convert it to linear light before detecting.
 
 ## Using with `gambaran`
 

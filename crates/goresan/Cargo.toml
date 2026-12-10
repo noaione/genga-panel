@@ -20,6 +20,7 @@ thiserror.workspace = true
 nimages.workspace = true
 mangaspreads = { path = "../mangaspreads" }
 mangacolor = { path = "../mangacolor" }
+unsize = { path = "../unsize" }
 goresan-vulkan = { path = "../goresan-vulkan", optional = true }
 
 [lib]

@@ -191,6 +191,28 @@ def analyze_gray_shades(
     image: Frame | GpuFrame | GambaranImage, *, bit_depth: int | None = None, threshold: float = 0.01
 ) -> GrayShades: ...
 
+class Resolution:
+    @property
+    def size(self) -> int: ...
+    @property
+    def confidence(self) -> float: ...
+
+class Detection:
+    @property
+    def widths(self) -> list[Resolution]: ...
+    @property
+    def heights(self) -> list[Resolution]: ...
+
+def detect_resolution(
+    image: Frame | GambaranImage,
+    *,
+    bit_depth: int | None = None,
+    method: str = "sign",
+    range: int = 12,
+    threshold: float | None = None,
+    threads: int = 0,
+) -> Detection: ...
+
 class Device:
     def __init__(self, device_index: int = 0) -> None: ...
     @property

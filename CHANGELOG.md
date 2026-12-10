@@ -6,6 +6,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Find the size an upscaled page was resized from with `goresan.unsize`. It
+  reads gray, RGB and YUV buffers, including `float32`, and `gambaran.Image`
+  objects. Choose the scoring with `unsize.Method`: `sign` (default) or
+  `magnitude`.
+
 ## [0.0.2] - 2026-12-08
 
 ### Added

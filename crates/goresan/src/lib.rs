@@ -13,6 +13,7 @@ mod lut;
 mod peaks;
 mod pixels;
 mod posterize;
+mod resolution;
 mod spreads;
 
 #[pymodule]
@@ -25,5 +26,6 @@ fn _goresan(module: &Bound<'_, PyModule>) -> PyResult<()> {
     gray_shades::register(module)?;
     levels::register(module)?;
     posterize::register(module)?;
+    resolution::register(module)?;
     deblur::register(module)
 }
